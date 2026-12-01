@@ -1,66 +1,168 @@
 # Federation
 
-Brains can form a hierarchy: a person's brain inside a team's, a project's
-inside a company's. Each brain declares where it sits and what it is willing
-to share upward. Sharing is **closed by default**: a brain that declares
-nothing shares nothing.
+A knowledge well owns its records and decides what it shares. Wells can publish
+selected records to a parent, read approved records from peers, or link records
+that describe the same subject. Sharing is **closed by default**.
 
-## Where a brain sits
+## Edges between wells
 
-`scope` in `client.config.json` places the brain on the scope ladder
-(federation, company, domain, project, workspace, person, or agent for an
-autonomous node):
+| Edge | When to use it | What it permits |
+| --- | --- | --- |
+| Membership | Put a project or workspace under a company that summarizes its work. | The child declares `scope.parent` and the kinds it opens in `federation.publishes`. The parent can list child directories in `federation.children`. An enrollment authorizes the release. |
+| Enrollment | Send a defined set of records from a child to a particular parent. | A signed enrollment selects kinds, individual records or label rules, and specifies the audience, optional expiry and clearance ceiling. It authorizes an upward release. |
+| Peer | Connect independently governed wells for navigation. | Each well lists its peers in `scope.peers`. Reading a peer's records requires a separate approval. |
+| Approved read | Answer a question from an individual record held by another well. | The consuming host registers the source and maps the caller's identity. The source checks its own read policy and requires an unexpired approval for that record revision and consuming audience. |
+| Record link | Relate records that live in different wells. | A reviewed `same_as` means both identifiers refer to the same entity. Use `facet_of` for a local perspective on a shared subject. Use `aligns_with` while the relationship remains tentative. These links carry no read grant. |
 
-```json title="client.config.json (excerpt)"
+Navigation records an edge back to an already visited well in `cycleLinks`.
+This is an output of a traversal, and it describes the cycles encountered from
+that request's starting well. Peers and membership can form cycles. Ownership
+cycles are rejected when the catalog is loaded.
+
+## Topologies
+
+The JSON examples are fragments for initialized wells. Merge them into each
+well's [configuration](../configuration.md). Identifiers and domains are examples.
+
+### Single well
+
+Start here when one well holds the records and serves its own readers.
+
+```json title="client.config.json"
+{
+  "scope": {"level": "project", "id": "checkout", "parent": null, "peers": []},
+  "federation": {"publishes": [], "withholds": [], "children": [], "enrollments": []}
+}
+```
+
+### Parent and children
+
+Use this shape when a company collects decisions from projects. The child
+selects what goes up and signs its enrollment with its host key. The parent
+pins the child's public key independently.
+
+```json title="Child client.config.json before signing"
+{
+  "scope": {"level": "project", "id": "checkout", "parent": "company:example", "peers": []},
+  "federation": {
+    "publishes": ["decision"],
+    "withholds": [],
+    "enrollments": [{
+      "parent": "company:example",
+      "publishes": {"kinds": ["decision"], "records": [], "rules": []},
+      "audience": ["owner@example.test"],
+      "expires": null,
+      "withdrawn": false,
+      "ceiling": "internal"
+    }]
+  }
+}
+```
+
+```json title="Parent client.config.json"
+{
+  "scope": {"level": "company", "id": "example", "parent": null, "peers": []},
+  "federation": {"children": ["../checkout"]}
+}
+```
+
+The directory example supports local aggregation. For a separated deployment,
+the parent can import the child's signed feed.
+
+### Peer mesh
+
+Declare the other wells on each participant. Add approved reads separately
+where a well needs to answer from a peer's records.
+
+```json title="Checkout client.config.json"
 {
   "scope": {
-    "level": "project",
-    "id": "checkout",
-    "parent": "company:example",
-    "peers": []
+    "level": "project", "id": "checkout", "parent": null,
+    "peers": ["project:search", "project:billing"]
   }
 }
 ```
 
-Ownership flows down, summaries flow up, and access narrows on the way up.
+### Company with topic and personal wells
 
-## What a brain shares
+A company can connect a topic workspace and a person's well while each well
+keeps its own records. A topic is a subject type and can use workspace scope.
+Give the personal host approved reads for the specific company records it needs.
 
-`federation` is the publish-upward contract. `publishes` lists the kind ids a
-parent may receive; everything else is withheld.
-
-```json title="client.config.json (excerpt)"
-{
-  "federation": {
-    "publishes": ["doc", "wiki-page"],
-    "withholds": [],
-    "children": [],
-    "enrollments": []
-  }
-}
+```json title="Company client.config.json"
+{"scope": {"level": "company", "id": "example", "parent": null,
+           "peers": ["workspace:retrieval", "person:alex"]}}
 ```
 
-After `make build`, `app/brain-manifest.json` states the contract under
-`policy`:
-
-```json
-{
-  "policy": {
-    "publishes": ["doc", "wiki-page"],
-    "withholds": ["action-item", "decision", "memory-note", "person", "..."]
-  }
-}
+```json title="Topic client.config.json"
+{"scope": {"level": "workspace", "id": "retrieval", "parent": "company:example",
+           "peers": ["person:alex"]},
+ "subject": {"type": "topic"}}
 ```
 
-Every declared kind that is not published appears in `withholds`, so the
-manifest always says plainly what stays home. Kinds you list that your
-ontology does not declare are ignored.
+```json title="Personal client.config.json"
+{"scope": {"level": "person", "id": "alex", "parent": null,
+           "peers": ["company:example", "workspace:retrieval"]}}
+```
 
-## Serving across brains
+### One well replicated across clusters
 
-The engine also contains a federation service that answers searches and
-context requests across several brains at request time, rechecking each source
-brain's own read policy on every call. Running it needs a separate
-authenticated host for each realm and operator configuration that this release
-does not package or document yet. For now, federation in this release means the
-declarations above.
+Use a replica when another cluster needs a projection of the same well. The
+home well remains the sole writer. The replica pins a content-hashed revision
+and the home well's signing keys. Apply signed revisions in sequence. A replica
+filtered for a cluster ceiling is rebuilt from a later pinned revision.
+
+```python title="Replica inputs in an engine deployment"
+from revision_bundle import import_bundle, project_replica
+
+replica = project_replica("company:example", pinned_nodes, pinned_revision, sequence=0)
+replica = import_bundle(replica, next_signed_bundle, keys=pinned_home_keys)
+```
+
+Supply the canonical node snapshot and its expected digest, followed by the
+next signed bundle and the pinned keys for the home well. This example uses
+the engine replica API. Hosted routing, replica promotion and write forwarding
+remain operator concerns.
+
+### Relayed or air-gapped
+
+Use a sealed publication feed when two wells exchange files through a relay or
+removable media. The child exports for a signed enrollment. The parent verifies
+the feed with the child's pinned public key, then reviews the intake before
+it enters canon.
+
+```bash title="Child exports a sealed single-page feed"
+python3 scripts/publication-feed.py --parent company:example \
+  --key host.pem --key-id host-1 --output page1.json
+```
+
+```bash title="Parent verifies and converts the feed"
+python3 scripts/publication-feed-import.py page1.json \
+  --parent company:example --enrollment enrollment.json \
+  --trust child-keys.json --state feed-state.json --output envelope.json
+```
+
+For a paged feed, carry every page and pass them in order. The import checks the
+seal, audience, enrollment and sequence. These commands require an engine
+installation that includes the publication feed tools.
+
+## What crosses the boundary
+
+A publication carries the selected records, their permitted properties,
+provenance, markings, and eligible links. A feed identifies its source revision
+and inventories the released record digests. A delta includes changed records
+and identifies withdrawals so the parent can reconcile its copy. See
+[interchange and export](interchange.md).
+
+The child checks its declared publication kinds and the parent's signed
+enrollment before making the package. Explicit withholds, access restrictions,
+and withdrawals take precedence. The signed clearance ceiling controls which
+marked properties cross. In increasing order the ceilings are `public`,
+`internal`, `confidential`, and `client-restricted`. Without a verified signed
+ceiling, the release is limited to `public`. An `internal` enrollment, for
+example, can carry public and internal properties of eligible records.
+Confidential properties stay at the source.
+
+The built manifest reports the well's declared publication policy. The actual
+package is the result of applying that policy, the enrollment, and the
+clearance filter for the chosen parent.
