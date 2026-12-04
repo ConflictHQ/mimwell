@@ -67,11 +67,11 @@
       (global.KBNav.brainPurpose(cfg) ? '<p class="kb-home-purpose">' + esc(global.KBNav.brainPurpose(cfg)) + '</p>' : '') +
       '<p class="kb-home-description">' + esc(home.description) + '</p></header>' +
       '<div class="kb-home-workspace"><div class="kb-home-start">' +
-      (view.canSearch ? '<form class="kb-home-search" action="/search/" method="get"><label for="kb-home-question">Find or ask about information</label><div><input id="kb-home-question" name="q" type="search" placeholder="Search this brain…"><button type="submit">Search</button></div></form>' +
-        '<div class="kb-home-prompts" aria-label="Suggested questions">' + array(home.prompts).filter(function (p) { return typeof p === 'string'; }).map(function (prompt) { return '<button type="button" data-question="' + esc(prompt) + '">' + esc(prompt) + '</button>'; }).join('') + '</div>' : '<p class="kb-home-empty">Search is not available in this brain’s navigation.</p>') +
+      (view.canSearch ? '<form class="kb-home-search" action="/search/" method="get"><label for="kb-home-question">Find or ask about information</label><div><input id="kb-home-question" name="q" type="search" placeholder="Search this knowledge well…"><button type="submit">Search</button></div></form>' +
+        '<div class="kb-home-prompts" aria-label="Suggested questions">' + array(home.prompts).filter(function (p) { return typeof p === 'string'; }).map(function (prompt) { return '<button type="button" data-question="' + esc(prompt) + '">' + esc(prompt) + '</button>'; }).join('') + '</div>' : '<p class="kb-home-empty">Search is not available in this knowledge well’s navigation.</p>') +
       '<nav class="kb-home-tasks" aria-label="' + esc(home.title + ' tasks') + '">' + view.primary.map(function (task) { return '<a href="' + esc(task.url) + '"><strong>' + esc(task.label) + '</strong><span>' + esc(task.description) + '</span></a>'; }).join('') + '</nav>' +
-      (!view.canWrite ? '<p class="kb-home-permission">Adding information requires an enabled writing workspace. Ask this brain’s owner for access.</p>' : '<p class="kb-home-permission">Changes require permission in the owning brain.</p>') +
-      '<a class="kb-home-recent" href="#recent-list">See recent changes to this brain</a></div>' +
+      (!view.canWrite ? '<p class="kb-home-permission">Adding information requires an enabled writing workspace. Ask this knowledge well’s owner for access.</p>' : '<p class="kb-home-permission">Changes require permission in the owning knowledge well.</p>') +
+      '<a class="kb-home-recent" href="#recent-list">See recent changes to this knowledge well</a></div>' +
       '<div class="kb-home-sections" aria-live="polite">' + sectionsHtml(view, 'loading') + '</div></div>';
     var hero = doc.querySelector('.hero');
     if (hero) hero.before(panel); else doc.body.appendChild(panel);
@@ -100,13 +100,13 @@
       if (response.status === 401 || response.status === 403) throw new Error('This session cannot read these records. Sign in with an account that has access.');
       if (!response.ok) throw new Error('Records are unavailable right now. Use the available views or try again later.');
       graph = await response.json();
-      if (!graph || !Array.isArray(graph.nodes) || graph.nodes.some(function (n) { return !n || typeof n.id !== 'string' || typeof n.kind !== 'string'; })) throw new Error('The brain data could not be read. Try again after it has been refreshed.');
+      if (!graph || !Array.isArray(graph.nodes) || graph.nodes.some(function (n) { return !n || typeof n.id !== 'string' || typeof n.kind !== 'string'; })) throw new Error('The knowledge well data could not be read. Try again after it has been refreshed.');
       var schemaResponse = await global.fetch('/brain-schema.json', {cache:'no-cache', credentials:'same-origin', signal:controller.signal});
       if (!schemaResponse.ok) throw new Error('Record types are unavailable in this session. Use the available views or try again later.');
       schema = await schemaResponse.json();
       if (!schema || !Array.isArray(schema.kinds) || schema.kinds.some(function (kind) { return !kind || typeof kind.id !== 'string' || (kind.node != null && typeof kind.node !== 'string' && !(Array.isArray(kind.node) && kind.node.every(function (name) { return typeof name === 'string'; }))); })) throw new Error('The record type definitions could not be read. Try again after they have been refreshed.');
     } catch (error) {
-      state = error.name === 'AbortError' ? 'Loading records timed out. Try again later.' : error instanceof SyntaxError ? 'The brain data could not be read. Try again after it has been refreshed.' : error.message;
+      state = error.name === 'AbortError' ? 'Loading records timed out. Try again later.' : error instanceof SyntaxError ? 'The knowledge well data could not be read. Try again after it has been refreshed.' : error.message;
     } finally { clearTimeout(timeout); }
     if (request !== generation) return;
     view = model(home, pages, graph, schema);

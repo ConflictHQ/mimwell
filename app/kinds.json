@@ -217,6 +217,10 @@
    "records": "decisions",
    "fields": [
     {
+     "name": "id",
+     "type": "string"
+    },
+    {
      "name": "title",
      "type": "string"
     },
@@ -238,6 +242,11 @@
      "type": "string"
     },
     {
+     "name": "sessions",
+     "type": "array",
+     "items": "string"
+    },
+    {
      "name": "owner",
      "type": "string"
     }
@@ -255,7 +264,9 @@
     ],
     "session": "session",
     "link": null,
-    "meta": []
+    "meta": [
+     "id"
+    ]
    }
   },
   {
@@ -271,6 +282,10 @@
    "renderable": true,
    "records": "questions",
    "fields": [
+    {
+     "name": "id",
+     "type": "string"
+    },
     {
      "name": "question",
      "type": "string"
@@ -315,7 +330,9 @@
     "owner": [],
     "session": "session",
     "link": null,
-    "meta": []
+    "meta": [
+     "id"
+    ]
    }
   },
   {
@@ -345,7 +362,7 @@
   {
    "id": "organization",
    "title": "Organization",
-   "description": "A register entry for an organization (client, partner, vendor, the owner itself): the scope-level entity table that lets two brains name the same company without merging their data. Stakeholders affiliate to it; equivalences across brains resolve to it. Authored and reviewed, never extracted.",
+   "description": "A register entry for an organization (client, partner, vendor, the owner itself): the scope-level entity table that lets two knowledge wells name the same company without merging their data. Stakeholders affiliate to it; equivalences across wells resolve to it. Authored and reviewed, never extracted.",
    "class": "knowledge",
    "mutability": "slow",
    "source": "fill-in",
@@ -416,7 +433,7 @@
   {
    "id": "person",
    "title": "Person",
-   "description": "A register entry for a person, bound to one principal (OIDC issuer + subject) that every host trusts: the scope-level entity table that lets two brains name the same person without merging their data. Access emails and consumer credentials resolve to the principal at the host boundary; equivalences across brains resolve to the node. Authored and reviewed, never extracted.",
+   "description": "A register entry for a person, bound to one principal (OIDC issuer + subject) that every host trusts: the scope-level entity table that lets two knowledge wells name the same person without merging their data. Access emails and consumer credentials resolve to the principal at the host boundary; equivalences across wells resolve to the node. Authored and reviewed, never extracted.",
    "class": "knowledge",
    "mutability": "slow",
    "source": "fill-in",

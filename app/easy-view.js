@@ -45,15 +45,15 @@
       return (tasks.length ? [{group:home.title,pages:tasks}] : []).concat(remaining.length ? [{group:'More',pages:remaining}] : []);
     }
     var project = (cfg.scope || {}).level === 'project';
-    var labels = {'/search/':'Ask', '/library/':'Library', '/proposals/':'Review queue', '/timeline/':'Meetings', '/federation/':'Connected brains', '/knowledge-workbench/':'Add and review', '/authoring/':'Add material'};
+    var labels = {'/search/':'Ask', '/library/':'Library', '/proposals/':'Review queue', '/timeline/':'Meetings', '/federation/':'Connected knowledge wells', '/knowledge-workbench/':'Add and review', '/authoring/':'Add material'};
     if (project) labels['/status/'] = 'Status';
-    var descriptions = {'/search/':'Find information or ask this brain a question.', '/library/':'Read the documents behind this brain.', '/proposals/':'Look at suggestions waiting for a curator.', '/timeline/':'See notes from past meetings.', '/federation/':'Explore the brains you are allowed to see.', '/knowledge-workbench/':'Add material and review changes with permission.', '/authoring/':'Add information using the enabled editor.', '/status/':'See where the project stands.'};
+    var descriptions = {'/search/':'Find information or ask this knowledge well a question.', '/library/':'Read the documents behind this knowledge well.', '/proposals/':'Look at suggestions waiting for a curator.', '/timeline/':'See notes from past meetings.', '/federation/':'Explore the knowledge wells you are allowed to see.', '/knowledge-workbench/':'Add material and review changes with permission.', '/authoring/':'Add information using the enabled editor.', '/status/':'See where the project stands.'};
     var primary = [], more = [];
     pages.forEach(function (page) {
       var label = labels[page.url];
       (label ? primary : more).push(label ? Object.assign({}, page, {label:label,description:descriptions[page.url] || page.description}) : page);
     });
-    var order = project ? ['Status','Ask','Review queue','Add and review','Add material','Library','Connected brains','Meetings'] : ['Ask','Library','Add and review','Add material','Review queue','Connected brains','Meetings'];
+    var order = project ? ['Status','Ask','Review queue','Add and review','Add material','Library','Connected knowledge wells','Meetings'] : ['Ask','Library','Add and review','Add material','Review queue','Connected knowledge wells','Meetings'];
     primary.sort(function (a,b) { return order.indexOf(a.label)-order.indexOf(b.label); });
     return (primary.length ? [{group:'Everyday tasks',pages:primary}] : []).concat(more.length ? [{group:'More',pages:more}] : []);
   }
@@ -70,7 +70,7 @@
     var date = checked && !Number.isNaN(Date.parse(checked)) ? new Date(checked).toISOString().slice(0,10) : null;
     var evidence = sources.length ? sources.map(function (source) { return 'From: ' + (source.title || 'attached source') + (source.capturedAt ? ', added ' + String(source.capturedAt).slice(0,10) : ''); }).join('; ') : 'No source attached';
     var audience = Array.isArray(record.audienceNames) && record.audienceNames.length ? 'Visible to: ' + record.audienceNames.join(', ') : 'Audience not described for this record';
-    var origin = record.originName ? 'From ' + record.originName + ' (shown here; read-only)' : record.origin || record.sourceParticipant ? 'From another brain (shown here; read-only)' : 'Shown in this brain; ownership not verified';
+    var origin = record.originName ? 'From ' + record.originName + ' (shown here; read-only)' : record.origin || record.sourceParticipant ? 'From another knowledge well (shown here; read-only)' : 'Shown in this knowledge well; ownership not verified';
     return [evidence, certainty, fresh && fresh.state === 'stale' ? 'This record needs a freshness check' : date ? 'Checked ' + date : 'Freshness not tracked for this record', audience, origin];
   }
   function summaryHtml(record) {
@@ -99,9 +99,9 @@
     if (has('/library/')) tasks.push('<a href="/library/">Browse the library</a>');
     if (has('/knowledge-workbench/')) tasks.push('<a href="/knowledge-workbench/">Add information or review a change</a>');
     else if (has('/authoring/')) tasks.push('<a href="/authoring/">Add information</a>');
-    else tasks.push('<p>Adding information requires an enabled writing workspace. Ask this brain’s owner for access.</p>');
+    else tasks.push('<p>Adding information requires an enabled writing workspace. Ask this knowledge well’s owner for access.</p>');
     if (has('/proposals/')) tasks.push('<a href="/proposals/">Review suggested connections</a>');
-    if (doc.getElementById('recent-list')) tasks.push('<a href="#recent-list">See recent changes to this brain</a>');
+    if (doc.getElementById('recent-list')) tasks.push('<a href="#recent-list">See recent changes to this knowledge well</a>');
     panel.innerHTML = '<h2>What would you like to do?</h2><div class="kb-easy-tasks">' + tasks.join('') + '</div>';
     var before = doc.querySelector('.hero') || doc.querySelector('main') || doc.querySelector('.nav-section');
     if (before) before.before(panel); else doc.body.appendChild(panel);

@@ -27,13 +27,16 @@ Each extra is imported only when a store of that driver opens.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import importlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import struct
+from types import MappingProxyType
 import time
 from urllib.parse import urlsplit
 import uuid
@@ -170,6 +173,15 @@ def _rank(index, vector, limit):
     return sorted(scored, key=lambda hit: (-hit[1], hit[0]))[:limit]
 
 
+@dataclass(frozen=True)
+class VerifiedVectorIndex:
+    """Immutable, validated view of one exact local index file's bytes."""
+
+    content_sha256: str
+    index_sha256: str
+    index: object
+
+
 class LocalVectors:
     """`local`: one embed-brain.py index file per audience under a directory."""
 
@@ -184,19 +196,64 @@ class LocalVectors:
     def replace(self, name, index):
         self.root.mkdir(parents=True, exist_ok=True)
         _embed_brain().write_index(index, str(self._path(name)))
+        self._verified_snapshot = None
 
     def read(self, name):
         path = self._path(name)
         return _embed_brain().load_index(str(path)) if path.is_file() else None
+
+    def read_snapshot(self, name):
+        """Hash every read; reuse parsing only for byte-identical validated data.
+
+        Unlike mtime caching, an in-place edit with restored metadata invalidates
+        this cache. The snapshot is immutable and this store retains at most one.
+        Ordinary read() keeps its existing independent mutable result contract.
+        """
+        path = self._path(name)
+        maximum = 256 * 1024 * 1024
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+            with os.fdopen(fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > maximum:
+                    self._verified_snapshot = None
+                    return None
+                raw = stream.read(maximum + 1)
+            if len(raw) > maximum:
+                self._verified_snapshot = None
+                return None
+            key = name, hashlib.sha256(raw).hexdigest()
+            cached = getattr(self, '_verified_snapshot', None)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            module = _embed_brain()
+            value = json.loads(raw, object_pairs_hook=module._unique_object,
+                               parse_constant=module._invalid_constant)
+            if not module.valid_index(value) or set(value['embedder']) != {'id', 'dim'}:
+                self._verified_snapshot = None
+                return None
+            proof = index_digest(value)
+            immutable = MappingProxyType({'version': value['version'],
+                'embedder': MappingProxyType(dict(value['embedder'])),
+                'node_ids': tuple(value['node_ids']),
+                'node_text_sha256': tuple(value['node_text_sha256']),
+                'vectors': tuple(tuple(row) for row in value['vectors'])})
+            snapshot = VerifiedVectorIndex(key[1], proof, immutable)
+            self._verified_snapshot = key, snapshot
+            return snapshot
+        except (OSError, ValueError, OverflowError, UnicodeError):
+            self._verified_snapshot = None
+            return None
 
     def nearest(self, name, vector, limit):
         return _rank(self.read(name), vector, limit)
 
     def drop(self, name):
         self._path(name).unlink(missing_ok=True)
+        self._verified_snapshot = None
 
     def close(self):
-        pass
+        self._verified_snapshot = None
 
 
 class InDbVectors:

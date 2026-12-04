@@ -47,7 +47,16 @@ Merge rules — strict, because a silent last-wins is how forks start:
     validates prefix syntax and uniqueness. class, mutability, source and the id convention are never
     patchable — those are the contract;
   - `edgePatches` — {edge id: {"description": ...}} — does the same for edges
-    declared by other layers; only the description is patchable.
+    declared by other layers; only the description is patchable;
+  - `roles` (a list of role names), `actionTypes` (#589), `functions` (#628) and
+    `interfaces` (#629) are carried from every layer, base included, into the
+    composed file in that order, after contextRecipes. Each is unique by id (a
+    role is its own id) across all layers: a later layer redeclaring an earlier
+    layer's id is a hard error naming both, never a silent override, and there
+    is no patch for them. A well whose layers declare none gets none of the
+    keys, so an existing composed file is byte-identical. The composer only
+    carries and de-duplicates; the gates (check-action-types.py,
+    check-functions.py, check-interfaces.py) judge the composed result.
 
 The composed file records its lineage in a `composition` block and keeps the
 legacy single-string `profile` (= the last overlay, or the base) so
@@ -60,7 +69,9 @@ Run from anywhere:  python3 scripts/compose-schema.py [--check]
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import json
+import json_numbers as numeric_json
 import re
 import os
 import sys
@@ -73,6 +84,8 @@ OUT = os.path.join(ROOT, "brain-schema.json")
 ENVELOPE_KEYS = ("version", "contract", "classes")
 PATCHABLE = ("node", "idPrefixes", "page", "artifact", "storage", "description")
 EDGE_PATCHABLE = ("description",)
+# Top-level lists carried through unchanged, in this order: key -> noun for errors.
+CARRIED = {"roles": "role", "actionTypes": "action type", "functions": "function", "interfaces": "interface"}
 
 
 class CompositionError(SystemExit):
@@ -84,7 +97,7 @@ def _load_overlay(name: str) -> OrderedDict:
     path = os.path.join(PROFILES, f"{name}.json")
     try:
         with open(path, encoding="utf-8") as f:
-            data = json.load(f, object_pairs_hook=OrderedDict)
+            data = numeric_json.loads(f.read(), object_pairs_hook=OrderedDict)
     except FileNotFoundError:
         raise CompositionError(f"no such profile overlay: profiles/{name}.json")
     except json.JSONDecodeError as e:
@@ -120,6 +133,7 @@ def compose(base: str, overlays: list[str], *, _load_layer=None) -> OrderedDict:
     edges: "OrderedDict[str, tuple[str, OrderedDict]]" = OrderedDict()
     recipes: OrderedDict = OrderedDict()
     terms: OrderedDict = OrderedDict()
+    carried = {key: OrderedDict() for key in CARRIED}
     default_refined_by = None
 
     for i, (name, layer) in enumerate(layers):
@@ -148,6 +162,18 @@ def compose(base: str, overlays: list[str], *, _load_layer=None) -> OrderedDict:
                 raise CompositionError(
                     f"edge {eid!r} declared by both {edges[eid][0]!r} and {name!r}")
             edges[eid] = (name, e)
+        for key in CARRIED:
+            declared_here = layer.get(key, [])
+            if not isinstance(declared_here, list):
+                raise CompositionError(f"overlay {name!r}: {key} must be a list")
+            for item in declared_here:
+                cid = item if key == "roles" else item.get("id") if isinstance(item, dict) else None
+                if not isinstance(cid, str) or not cid:
+                    raise CompositionError(f"overlay {name!r}: {key} entry without a string id")
+                if cid in carried[key]:
+                    raise CompositionError(
+                        f"{CARRIED[key]} {cid!r} declared by both {carried[key][cid][0]!r} and {name!r}")
+                carried[key][cid] = (name, item)
         for term in layer.get("taxonomy", []):
             tid = term.get("id")
             if not tid or tid in terms:
@@ -172,7 +198,7 @@ def compose(base: str, overlays: list[str], *, _load_layer=None) -> OrderedDict:
             raise CompositionError(f"base {base!r} lacks envelope key {key!r}")
 
     # id conventions: rule -> ordered kind ids, merged across layers.
-    contract = json.loads(json.dumps(base_layer["contract"]), object_pairs_hook=OrderedDict)
+    contract = OrderedDict(deepcopy(base_layer["contract"]))
     for name, layer in layers[1:]:
         for relation in layer.get("joinEdges", []):
             if relation not in edges or relation in contract.get("joinEdges", []):
@@ -246,6 +272,9 @@ def compose(base: str, overlays: list[str], *, _load_layer=None) -> OrderedDict:
     out["kinds"] = [k for _, k in kinds.values()]
     out["edges"] = [e for _, e in edges.values()]
     out["contextRecipes"] = recipes
+    for key in CARRIED:
+        if carried[key]:
+            out[key] = [item for _, item in carried[key].values()]
     if base_layer.get("registry"):
         out["registry"] = OrderedDict(base_layer["registry"])
         out["registry"]["layers"] = OrderedDict((name, layer["revision"]) for name, layer in layers)
@@ -259,7 +288,7 @@ def compose(base: str, overlays: list[str], *, _load_layer=None) -> OrderedDict:
 
 
 def _dump(obj: OrderedDict) -> str:
-    return json.dumps(obj, indent=1, ensure_ascii=False) + "\n"
+    return numeric_json.dumps(obj, indent=1, ensure_ascii=False) + "\n"
 
 
 def main(argv: list[str]) -> int:

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "conflict:schema/standard-roles/v1",
+  "title": "Standard role table",
+  "description": "Roles as named bundles of the twelve well capabilities (ADR #604). Wells define further roles only as subsets of `capabilities`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "capabilities", "roles", "unattended_ceiling", "app"],
+  "properties": {
+    "$comment": {"type": "string"},
+    "version": {"const": 1},
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"enum": ["discover", "read", "search", "export", "propose", "review", "edit", "run-actions",
+                         "manage-ontology", "federate", "administer", "vault"]},
+      "minItems": 12,
+      "maxItems": 12
+    },
+    "roles": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"pattern": "^[a-z][a-z0-9-]*$"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["capabilities"],
+        "properties": {
+          "capabilities": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string"}},
+          "description": {"type": "string"}
+        }
+      }
+    },
+    "unattended_ceiling": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string"}},
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bounded_by"],
+      "properties": {
+        "description": {"type": "string"},
+        "bounded_by": {"type": "array", "items": {"enum": ["declaration", "installing-user"]}}
+      }
+    }
+  }
+}

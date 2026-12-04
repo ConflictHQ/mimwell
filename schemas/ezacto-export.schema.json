@@ -1,0 +1,119 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "ezacto-export.schema.json",
+ "title": "eZacto time entry and invoice export rows",
+ "description": "The eZacto export shape scripts/business-pack-import.py reads for business.time_entry (--ezacto-time-entries) and business.invoice_summary (--ezacto-invoices) (#598). Field names and types follow the eZacto v1 API (`GET /api/v1/time-entries`, `GET /api/v1/invoices`), which returns pages `{\"data\": [...], \"links\", \"page\"}`, and `ez export time --json`, which returns a bare array of time-entry columns. The importer reads a file holding one page, several pages' `data` concatenated into one array, or the bare export array. Only the fields below are read; money is integer cents, converted to decimal units. The file is the complete set of rows to keep. This schema holds one definition per export, under $defs; a file is an array of rows of one of them.",
+ "$defs": {
+  "timeEntry": {
+   "type": "object",
+   "required": [
+    "id",
+    "spent_date",
+    "seconds"
+   ],
+   "properties": {
+    "id": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "user_id": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "project_id": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "task_id": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "spent_date": {
+     "type": "string",
+     "format": "date"
+    },
+    "seconds": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "notes": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "billable": {
+     "type": "boolean"
+    },
+    "billable_rate_cents": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 0
+    },
+    "invoice_id": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 1
+    }
+   }
+  },
+  "invoice": {
+   "type": "object",
+   "required": [
+    "id",
+    "number"
+   ],
+   "properties": {
+    "id": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "client_id": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "number": {
+     "type": "string"
+    },
+    "currency": {
+     "type": "string",
+     "pattern": "^[A-Z]{3}$"
+    },
+    "issue_date": {
+     "type": "string",
+     "format": "date"
+    },
+    "due_date": {
+     "type": "string",
+     "format": "date"
+    },
+    "paid_date": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "format": "date"
+    },
+    "state": {
+     "type": "string",
+     "enum": [
+      "draft",
+      "open",
+      "paid",
+      "closed"
+     ]
+    },
+    "amount_cents": {
+     "type": "integer"
+    },
+    "due_amount_cents": {
+     "type": "integer"
+    }
+   }
+  }
+ }
+}

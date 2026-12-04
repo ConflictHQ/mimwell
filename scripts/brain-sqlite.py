@@ -64,6 +64,7 @@ Run from anywhere:  python3 scripts/brain-sqlite.py build
 from __future__ import annotations
 
 import json
+import json_numbers as numeric_json
 import os
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -73,9 +74,25 @@ import stat
 import sys
 import tempfile
 
-from brain_store import edge_sort_key, search_haystack
-from config import settings
+from brain_projection_values import edge_sort_key, search_haystack
 from sql_dialect import SQLiteDialect
+
+
+def _instance_settings():
+    # Explicit graph encoding is usable by a verified library component that
+    # contains no instance config. Instance-level commands still load and
+    # validate the canonical settings before selecting stores or writing files.
+    if 'settings' not in globals():
+        from config import settings
+        globals()['settings'] = settings
+    return globals()['settings']
+
+
+def __getattr__(name):
+    if name == 'settings':
+        return _instance_settings()
+    raise AttributeError(name)
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRAIN_JSON = os.path.join(ROOT, "app", "brain.json")
@@ -179,7 +196,7 @@ def _edge_columns(e: dict, eid: int) -> dict:
 
 def _dumps_obj(obj: dict) -> str:
     """Compact, key-order-preserving JSON for the lossless `json` column."""
-    return json.dumps(obj, ensure_ascii=False, allow_nan=False)
+    return numeric_json.dumps(obj, ensure_ascii=False, allow_nan=False)
 
 
 # ----------------------------------------------------------------------------
@@ -223,7 +240,7 @@ def _sorted_graph(graph: dict) -> dict:
 
 def _serialize(graph: dict) -> str:
     """The exact app/brain.json byte shape gen-brain.py emits (indent=1)."""
-    return json.dumps(_sorted_graph(graph), indent=1)
+    return numeric_json.dumps(_sorted_graph(graph), indent=1)
 
 
 # ----------------------------------------------------------------------------
@@ -241,7 +258,7 @@ def _unique_object(pairs):
 
 
 def _decode(raw):
-    value = json.loads(raw, object_pairs_hook=_unique_object)
+    value = numeric_json.loads(raw, object_pairs_hook=_unique_object)
     json.dumps(value, allow_nan=False)
     return value
 
@@ -271,6 +288,7 @@ def _plain_config_value(value):
 def _selected_sqlite_authority_pin():
     """Return the configured local SQLite authority file identity, if selected."""
     try:
+        settings = _instance_settings()
         raw = settings.raw() if callable(getattr(settings, "raw", None)) else settings
         data = _plain_config_value(raw)
         if not isinstance(data, dict):
@@ -503,7 +521,7 @@ def query(sql: str, db: str = BRAIN_DB) -> int:
 def _projection_only(verb: str) -> bool:
     """With a record authority adopted the compiled store is a projection of it,
     never a second write target (#229): refuse every path that writes it back."""
-    if "authority" in settings.brain:
+    if "authority" in _instance_settings().brain:
         print(f"{verb}: compiled projections are read-only when a record authority is adopted; use knowledge-store.py", file=sys.stderr)
         return True
     return False
@@ -606,12 +624,16 @@ def sync() -> int:
       json   : canonical app/brain.json -> (re)build derived brain.db
       sqlite : same; brain.db is the served projection, never dumped back (#261)
       d1     : same as json locally; D1 is a deploy-time projection (#37)
+      postgres: nothing to do here; the read store is filled by `make brain-pg-sync` (#601)
       both   : dual-write (build from JSON) then assert JSON == dump(db)
     """
-    store = settings.brain.store
+    store = _instance_settings().brain.store
     if store in ("json", "sqlite", "d1"):
         build()
         print(f"sync[{store}]: rebuilt {BRAIN_DB} from {BRAIN_JSON}")
+        return 0
+    if store == "postgres":
+        print("sync[postgres]: brain.db is not used; run `make brain-pg-sync` to fill the Postgres read store")
         return 0
     if store == "both":
         build()
@@ -623,7 +645,7 @@ def sync() -> int:
             return 1
         print("sync[both]: JSON and SQLite reconciled (equal)")
         return 0
-    print(f"sync: unknown brain.store {store!r} (expected json|sqlite|both|d1)",
+    print(f"sync: unknown brain.store {store!r} (expected json|sqlite|both|d1|postgres)",
           file=sys.stderr)
     return 2
 
@@ -660,7 +682,7 @@ def check() -> int:
             ok = False
 
         # both mode: live drift between the committed JSON and the built db.
-        if settings.brain.store == "both":
+        if _instance_settings().brain.store == "both":
             if not os.path.exists(BRAIN_DB):
                 build()
             if _serialize(_read_graph(BRAIN_DB)) != _read_text(BRAIN_JSON):

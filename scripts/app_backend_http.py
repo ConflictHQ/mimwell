@@ -15,14 +15,15 @@ from context_bundle import encode
 from context_host import decode, read_json, read_pinned
 from context_http import ContextEndpoint, _Refusal
 from knowledge_operations import private_path
-from knowledge_policy import PolicyError, local_path
+from knowledge_policy import PolicyError, fingerprint, local_path
+import revision_stamp
 from knowledge_store import StoreError, authority_class
 
 
 class AppApplication:
     def __init__(self, *, root, host_config, authority, credentials, clock=None,
                  operations_root=None, bundle_root=None, browser_proxy_prefix=None,
-                 publication_registry=None, host_brain_id=None, host_environment_id=None):
+                 publication_registry=None, host_brain_id=None, host_environment_id=None, metric_sources=None):
         self.root, self.host_config, self.authority = Path(root), host_config, authority
         self.operations_root = Path(operations_root) if operations_root is not None else self.root
         self.bundle_root = Path(bundle_root) if bundle_root is not None else self.root
@@ -44,6 +45,11 @@ class AppApplication:
             self._root_pins = self._root_identities() if self.browser_proxy_prefix is not None else None
         else:
             self._root_pins = None
+        self.metric_sources = metric_sources
+        if metric_sources is not None:
+            # Operator-selected pin only; no App/browser source or actor selection.
+            private_path(self.operations_root, metric_sources['path'])
+            read_pinned(self.operations_root, metric_sources, max_bytes=65536)
         self.credentials = credentials
         # Reuse the existing bearer authentication, constant-time digest checks,
         # expiry validation and operator-owned credential reload contract.
@@ -163,7 +169,7 @@ class AppApplication:
         except Exception:
             raise _Refusal(503) from None
 
-    def _publication(self, environ, *, app, store, now):
+    def _publication(self, environ, *, app, store, now, include_bundle=True):
         if self.browser_proxy_prefix is None:
             return None
         self._revalidate_roots()
@@ -195,6 +201,8 @@ class AppApplication:
         if (not isinstance(binding, str) or not re.fullmatch(r'[0-9a-f]{64}', binding)
                 or not hmac.compare_digest(descriptor['authorityBindingSha256'], binding)):
             raise _Refusal(503)
+        if not include_bundle:
+            return {'context': expected_context, 'route': route}
         try:
             files, entries = snapshot_bundle(self.bundle_root, app,
                 expected_root_identity=self._root_pins[2], expected_apps_identity=self._root_pins[3])
@@ -241,11 +249,15 @@ class AppApplication:
     def handle(self, environ):
         path, method = environ.get('PATH_INFO', ''), environ.get('REQUEST_METHOD')
         app_route = path == '/apps' or path.startswith('/apps/')
-        if not (app_route or path in ('/brain/record', '/brain/revision', '/brain/context') or path.startswith('/brain/records/')):
+        if not (app_route or path in ('/brain/record', '/brain/revision', '/brain/context', '/brain/metric', '/brain/capabilities') or path.startswith('/brain/records/')):
             raise _Refusal(404)
-        allowed = ('GET',) if app_route else ('GET', 'POST') if path.startswith('/brain/records/') else ('GET', 'PATCH', 'DELETE') if path == '/brain/record' else ('POST',) if path == '/brain/context' else ('GET',)
+        allowed = ('GET',) if app_route else ('GET', 'POST') if path.startswith('/brain/records/') else ('GET', 'PATCH', 'DELETE') if path == '/brain/record' else ('POST',) if path in ('/brain/context', '/brain/metric') else ('GET',)
         if method not in allowed:
             raise _Refusal(405)
+        if method not in ('GET', 'HEAD') and path not in ('/brain/context', '/brain/metric') \
+                and environ.get('HTTP_X_BRAIN_MINIMUM_REVISION') is not None:
+            # The minimum is checked after the answer, so it could not stop a write that already ran.
+            raise _Refusal(400)
         actor, app, now = self._identity(environ.get('HTTP_AUTHORIZATION'))
         host = self._host()
         grant = host['apps'].get(app)
@@ -345,6 +357,7 @@ class AppApplication:
                 if set(query) != {'scope'}:
                     raise _Refusal(400)
                 revision = backend.revision(query['scope'])
+                environ[revision_stamp.REVISION_ENVIRON] = fingerprint(sorted(backend.revisions.items()))
                 etag = '"' + revision + '"'
                 if environ.get('HTTP_IF_NONE_MATCH') == etag:
                     headers = [('ETag', etag)]
@@ -355,7 +368,66 @@ class AppApplication:
                 if publication is not None:
                     headers.append(('X-Brain-App-Context', publication['context']))
                 return 200, encode({'revision': revision}), headers
-            if path == '/brain/context':
+            if path == '/brain/capabilities':
+                if query:
+                    raise _Refusal(400)
+                result = {'format': 'brain-app-capabilities/v1',
+                          'metricVersions': ['v1'] if self.metric_sources is not None else []}
+            elif path == '/brain/metric':
+                if query:
+                    raise _Refusal(400)
+                if self.metric_sources is None:
+                    raise _Refusal(404)
+                from metric_executor import parse_source_bindings
+                native_identity = getattr(store, 'authority_file_identity', None)
+                bindings = read_pinned(self.root, host['bindings'])
+                recipe = read_pinned(self.root, host['recipe'])
+                from copy import deepcopy
+                metric_pin = deepcopy(self.metric_sources)
+                sources = parse_source_bindings(read_pinned(self.operations_root, metric_pin, max_bytes=65536))
+
+                selected_files = [self.root / local_path(pin['path']) for pin in (host['bindings'], host['recipe'])]
+                selected_files.append(private_path(self.operations_root, metric_pin['path']))
+                file_pins = [(path, self._file_identity(path.lstat())) for path in selected_files]
+
+                def metric_current(*, full=True):
+                    current_actor, current_app, current_now = self._identity(environ.get('HTTP_AUTHORIZATION'))
+                    if (current_actor, current_app) != (actor, app):
+                        raise _Refusal(401)
+                    if self._host() != host:
+                        raise _Refusal(503)
+                    if native_identity is None:
+                        raise AppDenied('App Metrics require the supported native SQLite authority identity')
+                    info = Path(store.path).lstat()
+                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                            or (info.st_dev, info.st_ino) != native_identity):
+                        raise _Refusal(503)
+                    if (self.metric_sources != metric_pin
+                            or any(self._file_identity(path.lstat()) != pin for path, pin in file_pins)):
+                        raise _Refusal(503)
+                    if full and (read_pinned(self.root, host['bindings']) != bindings
+                            or read_pinned(self.root, host['recipe']) != recipe
+                            or parse_source_bindings(read_pinned(self.operations_root, metric_pin,
+                                                                max_bytes=65536)) != sources):
+                        raise _Refusal(503)
+                    if publication is not None:
+                        renewed = self._publication(environ, app=app, store=store, now=current_now, include_bundle=full)
+                        if full and renewed['manifest'] != installed:
+                            raise _Refusal(503)
+                    elif installed is not None:
+                        renewed = check_app(app_directory, store.contract, current_now) if full else read_manifest(app_directory)
+                        if renewed != installed:
+                            raise _Refusal(503)
+                    backend.now = current_now
+                    validate = AppBackend(store, actor=actor, app=app, grant=grant, now=current_now,
+                                          bindings=bindings, recipe=recipe)
+                    if validate.principal != backend.principal:
+                        raise _Refusal(403)
+
+                result = backend.metric(body, projection_root=self.root, sources=sources, current=metric_current,
+                                        read_current=lambda: metric_current(full=False))
+                backend.metric_result_current()
+            elif path == '/brain/context':
                 if query:
                     raise _Refusal(400)
                 result = backend.context(body)
@@ -381,6 +453,13 @@ class AppApplication:
                 result = backend.mutate(body, kind=unquote(path.removeprefix('/brain/records/')) if method == 'POST' else None,
                     address=query.get('address'), key=environ.get('HTTP_IDEMPOTENCY_KEY'), retract=method == 'DELETE')
             raw = encode(result)
+            if method == 'GET' or path == '/brain/context':
+                # The revision of what this caller's last snapshot showed, never a global head (#672).
+                seen = getattr(backend, 'revisions', None)
+                if seen is not None:
+                    environ[revision_stamp.REVISION_ENVIRON] = fingerprint(sorted(seen.items()))
+            if path == '/brain/metric':
+                backend.metric_result_current()
             if len(raw) > 4*1024*1024:
                 raise _Refusal(413)
             headers = [('X-Brain-App-Context', publication['context'])] if publication is not None else []
@@ -389,6 +468,11 @@ class AppApplication:
             store.close()
 
     def __call__(self, environ, start_response):
+        # Every read answer carries the revision it was read from; a minimum-revision request
+        # is refused when the well cannot show it reached it (#672).
+        return revision_stamp.RevisionStamped(self._respond, lambda environ: None)(environ, start_response)
+
+    def _respond(self, environ, start_response):
         try:
             status, raw, headers = self.handle(environ)
         except _Refusal as exc:

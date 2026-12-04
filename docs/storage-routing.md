@@ -32,7 +32,7 @@ The S3 adapter uses Boto3's default credential chain. The host can provide workl
 
 ## Moving canonical authority
 
-Changing a deployment persistence setting, DSN, or edition reference does not migrate records or activate a new authority. In this edition, brains that have adopted retained-content storage admission refuse `init`, `restore`, `cutover`, `resume`, and `migrate` before effects. The following steps apply to supported routes without that storage-admission adoption; native authority adoption is a separate boundary.
+Changing a deployment persistence setting, DSN, or edition reference does not migrate records or activate a new authority. In this edition, knowledge wells that have adopted retained-content storage admission refuse `init`, `restore`, `cutover`, `resume`, and `migrate` before effects. The following steps apply to supported routes without that storage-admission adoption; native authority adoption is a separate boundary.
 
 Files, SQLite, and PostgreSQL transitions use the native operator workflow:
 
@@ -48,6 +48,6 @@ Missing blobs, stale snapshots, mismatched bindings, unsupported cells, uncertai
 
 The selected admission source covers bounded logical inventory and reservations for specified local writer routes. `aggregateCapacity.available` remains false; this is not a physical disk, filesystem, WAL, or memory limit. Protected attachments require the selected per-record provider route and current host/policy checks.
 
-The local owner install operation applies an exact reviewed App bundle to an adopted local SQLite brain as a disabled draft. It does not enroll, serve, or grant access, and it is not exposed through Studio Apps JSON-RPC or bearer-token permissions. A trusted maintenance host can capture a protected snapshot on its declared retained-content route when its adapter and policy checks pass. Neither operation proves that a deployment has been integrated or qualified.
+The local owner install operation applies an exact reviewed App bundle to an adopted local SQLite knowledge well as a disabled draft. It does not enroll, serve, or grant access, and it is not exposed through Studio Apps JSON-RPC or bearer-token permissions. A trusted maintenance host can capture a protected snapshot on its declared retained-content route when its adapter and policy checks pass. Neither operation proves that a deployment has been integrated or qualified.
 
 The selected v10 backup route supports one host-registered local SQLite authority and local-files destination for supported no-blob or database-blob snapshots. Adopted/protected sources, external filesystem blobs, remote destinations, multi-store atomicity, and general PGlite restore remain outside that route.

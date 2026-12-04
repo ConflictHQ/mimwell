@@ -143,8 +143,8 @@
    "title": "Company",
    "topology": "organization-centric, evergreen",
    "frontDoor": {
-    "eyebrow": "Company Brain",
-    "desc": "Find how the organization works, the decisions it has made, and the people and connected brains behind its knowledge."
+    "eyebrow": "Company Knowledge Well",
+    "desc": "Find how the organization works, the decisions it has made, and the people and connected knowledge wells behind its knowledge."
    },
    "defaultResolution": "relational",
    "foreground": [
@@ -184,7 +184,7 @@
     }
    ],
    "assistantCopy": {
-    "portalTitle": "{name} — Company Brain",
+    "portalTitle": "{name} — Company Knowledge Well",
     "greeting": "Ask about {name}: how the company works, its people, its decisions, and the knowledge behind them.",
     "inputPlaceholder": "Ask about the company…",
     "identity": "You are the {name} company brain assistant at {domain}. Answer from this company brain’s available organizational records, people, decisions, and documents. Distinguish recorded knowledge from gaps.",
@@ -193,12 +193,12 @@
    "home": {
     "layout": "company",
     "title": "Understand the organization",
-    "description": "Find organizational knowledge, understand decisions, and follow the people and connected brains that carry context.",
+    "description": "Find organizational knowledge, understand decisions, and follow the people and connected knowledge wells that carry context.",
     "primary": [
      {
       "url": "/app/brain.html",
       "label": "Explore company knowledge",
-      "description": "Follow the organizations, records, and relationships this brain knows."
+      "description": "Follow the organizations, records, and relationships this knowledge well knows."
      },
      {
       "url": "/decisions/",
@@ -207,8 +207,8 @@
      },
      {
       "url": "/federation/",
-      "label": "Visit connected brains",
-      "description": "See the brains registered with this company brain."
+      "label": "Visit connected knowledge wells",
+      "description": "See the knowledge wells registered with this company knowledge well."
      }
     ],
     "sections": [
@@ -253,7 +253,7 @@
      }
     ],
     "prompts": [
-     "What does this brain know about how the company works?",
+     "What does this knowledge well know about how the company works?",
      "Which decisions explain our current direction?",
      "Who is connected to the work I am exploring?"
     ]
@@ -264,7 +264,7 @@
    "title": "Topic",
    "topology": "evidence-centric, exploratory",
    "frontDoor": {
-    "eyebrow": "Topic Brain",
+    "eyebrow": "Topic Knowledge Well",
     "desc": "Explore a subject through its sources, concepts, and open questions. Keep the evidence close to the ideas it supports."
    },
    "defaultResolution": "semantic",
@@ -305,8 +305,8 @@
     }
    ],
    "assistantCopy": {
-    "portalTitle": "{name} — Topic Brain",
-    "greeting": "Explore {name}: its sources, concepts, and unanswered questions. I answer from the evidence available in this brain.",
+    "portalTitle": "{name} — Topic Knowledge Well",
+    "greeting": "Explore {name}: its sources, concepts, and unanswered questions. I answer from the evidence available in this knowledge well.",
     "inputPlaceholder": "Explore this topic…",
     "identity": "You are the {name} topic brain assistant at {domain}. Use this {scope} brain’s available sources, documents, concepts, and questions to explain the subject. Ground claims in the available evidence and identify gaps.",
     "audience": "Audience is the people studying {name}; they need sources and connections as well as answers."
@@ -383,7 +383,7 @@
    "title": "Personal",
    "topology": "memory-centric, reflective",
    "frontDoor": {
-    "eyebrow": "Personal Brain",
+    "eyebrow": "Personal Knowledge Well",
     "desc": "Return to your notes, connect what you have learned, and reflect on the questions and decisions you have recorded."
    },
    "defaultResolution": "semantic",
@@ -424,9 +424,9 @@
     }
    ],
    "assistantCopy": {
-    "portalTitle": "{name} — Personal Brain",
-    "greeting": "Ask about your notes, ideas, and decisions in {name}. I help you revisit and connect what this brain remembers.",
-    "inputPlaceholder": "Ask your brain…",
+    "portalTitle": "{name} — Personal Knowledge Well",
+    "greeting": "Ask about your notes, ideas, and decisions in {name}. I help you revisit and connect what this knowledge well remembers.",
+    "inputPlaceholder": "Ask your knowledge well…",
     "identity": "You are the {name} personal brain assistant at {domain}. Help the owner of this {scope} brain revisit available notes, documents, decisions, and questions. Ground reflections in recorded material and distinguish gaps from memories.",
     "audience": "Audience is the person whose knowledge is organized in {name}; support recall, learning, and reflection."
    },
@@ -443,7 +443,7 @@
      {
       "url": "/search/",
       "label": "Find a thought",
-      "description": "Search the knowledge available in this brain."
+      "description": "Search the knowledge available in this knowledge well."
      },
      {
       "url": "/decisions/",
@@ -501,7 +501,7 @@
    "topology": "entity-centric, evergreen",
    "frontDoor": {
     "eyebrow": "Knowledge Base",
-    "desc": "A maintained wiki over everything this brain knows: registers, concepts, decisions and the documents behind them, cross-referenced and kept current."
+    "desc": "A maintained wiki over everything this knowledge well knows: registers, concepts, decisions and the documents behind them, cross-referenced and kept current."
    },
    "defaultResolution": "relational",
    "foreground": [
@@ -560,9 +560,9 @@
     }
    ],
    "assistantCopy": {
-    "portalTitle": "{name} — Brain",
-    "greeting": "Ask me anything about {name}: what it knows, its decisions and the documents behind them. I answer from this brain's knowledge base.",
-    "inputPlaceholder": "Ask this brain…",
+    "portalTitle": "{name} — Knowledge Well",
+    "greeting": "Ask me anything about {name}: what it knows, its decisions and the documents behind them. I answer from what this knowledge well holds.",
+    "inputPlaceholder": "Ask this knowledge well…",
     "identity": "You are the {name} brain assistant at {domain}. You answer questions about {name}, a {scope} brain, using its knowledge base: its records, decisions, documents and knowledge graph.",
     "audience": "Audience is the people this {scope} brain serves; they know its subject, not every record."
    }
@@ -573,7 +573,7 @@
    "topology": "source-centric",
    "frontDoor": {
     "eyebrow": "Data Catalog",
-    "desc": "The systems of record this brain knows, their shapes, lineage and freshness — catalogued, not copied."
+    "desc": "The systems of record this knowledge well knows, their shapes, lineage and freshness — catalogued, not copied."
    },
    "defaultResolution": "exact",
    "foreground": [
@@ -632,9 +632,9 @@
     }
    ],
    "assistantCopy": {
-    "portalTitle": "{name} — Brain",
-    "greeting": "Ask me anything about {name}: what it knows, its decisions and the documents behind them. I answer from this brain's knowledge base.",
-    "inputPlaceholder": "Ask this brain…",
+    "portalTitle": "{name} — Knowledge Well",
+    "greeting": "Ask me anything about {name}: what it knows, its decisions and the documents behind them. I answer from what this knowledge well holds.",
+    "inputPlaceholder": "Ask this knowledge well…",
     "identity": "You are the {name} brain assistant at {domain}. You answer questions about {name}, a {scope} brain, using its knowledge base: its records, decisions, documents and knowledge graph.",
     "audience": "Audience is the people this {scope} brain serves; they know its subject, not every record."
    }
@@ -645,7 +645,7 @@
    "topology": "brain-centric",
    "frontDoor": {
     "eyebrow": "Federation",
-    "desc": "The brains this one federates: children, peers, what each publishes, how fresh each is, and where the engine generations diverge."
+    "desc": "The knowledge wells this one federates: children, peers, what each publishes, how fresh each is, and where the engine generations diverge."
    },
    "defaultResolution": "abstract",
    "foreground": [
@@ -655,7 +655,7 @@
    ],
    "groups": [
     {
-     "group": "Brains",
+     "group": "Knowledge wells",
      "pages": [
       "/federation/",
       "/app/brain.html",
@@ -701,9 +701,9 @@
     }
    ],
    "assistantCopy": {
-    "portalTitle": "{name} — Brain",
-    "greeting": "Ask me anything about {name}: what it knows, its decisions and the documents behind them. I answer from this brain's knowledge base.",
-    "inputPlaceholder": "Ask this brain…",
+    "portalTitle": "{name} — Knowledge Well",
+    "greeting": "Ask me anything about {name}: what it knows, its decisions and the documents behind them. I answer from what this knowledge well holds.",
+    "inputPlaceholder": "Ask this knowledge well…",
     "identity": "You are the {name} brain assistant at {domain}. You answer questions about {name}, a {scope} brain, using its knowledge base: its records, decisions, documents and knowledge graph.",
     "audience": "Audience is the people this {scope} brain serves; they know its subject, not every record."
    }
@@ -766,9 +766,9 @@
     }
    ],
    "assistantCopy": {
-    "portalTitle": "{name} — Brain",
-    "greeting": "Ask me anything about {name}: what it knows, its decisions and the documents behind them. I answer from this brain's knowledge base.",
-    "inputPlaceholder": "Ask this brain…",
+    "portalTitle": "{name} — Knowledge Well",
+    "greeting": "Ask me anything about {name}: what it knows, its decisions and the documents behind them. I answer from what this knowledge well holds.",
+    "inputPlaceholder": "Ask this knowledge well…",
     "identity": "You are the {name} brain assistant at {domain}. You answer questions about {name}, a {scope} brain, using its knowledge base: its records, decisions, documents and knowledge graph.",
     "audience": "Audience is the people this {scope} brain serves; they know its subject, not every record."
    }

@@ -7,15 +7,14 @@ the native result exactly; a failed local response rolls back the native mutatio
 
 from pathlib import Path
 from contextlib import nullcontext
-import os
 import re
-import stat
 
 from brain_federation import fields
 from context_bundle import encode
 from context_host import decode
-from knowledge_policy import fingerprint, local_path, timestamp
+from knowledge_policy import fingerprint, timestamp
 from knowledge_store import StoreError, utcnow, encoded
+from private_paths import private_path
 
 ARGUMENTS = {
     "authority.inspect": (),
@@ -34,6 +33,7 @@ ARGUMENTS = {
     "proposal.dispose": ("proposal", "expectedProposalSha256", "action", "reason"),
     "proposal.commit": ("proposal", "expectedProposalSha256"),
 }
+RECOVERY_ARGUMENTS = {"proposal.reconcile": ("record", "requestId")}
 TRANSFER_ARGUMENTS = {
     "transfer.preview": ("purpose", "targetFormat"),
     "transfer.download": ("purpose", "targetFormat", "expectedPreviewSha256", "acknowledgedLossesSha256"),
@@ -70,6 +70,49 @@ FILE_GROUP_ARGUMENTS = {
     "file.group.destination-publish": ("proposal", "expectedProposalSha256", "destination"),
     "file.group.status": ("proposal",),
 }
+BRANCHING_ARGUMENTS = {
+    "ontology.branch.list": ("limit",),
+    "ontology.diff": ("base", "branch"),
+    "ontology.proposal.create": ("base", "branch"),
+    "ontology.proposal.comment": ("proposal", "expectedProposalSha256", "task", "reason"),
+    "ontology.checks.status": ("proposal", "recipe"),
+    "ontology.preview.run": ("proposal",),
+    "ontology.branch.create": ("base", "branch"),
+    "ontology.preview.status": ("proposal",),
+    "ontology.preview.drop": ("proposal",),
+    "ontology.rebase.status": ("proposal",),
+    "ontology.rebase.apply": ("proposal", "resolutions"),
+    "ontology.merge": ("proposal", "expectedProposalSha256", "migrationPlan", "recipe"),
+}
+OBJECT_ARGUMENTS = {"object.query": ("query",)}
+REQUEST_V17 = "knowledge-operation-request/v17"
+REQUEST_V18 = "knowledge-operation-request/v18"
+REQUEST_V19 = "knowledge-operation-request/v19"
+REQUEST_V20 = "knowledge-operation-request/v20"
+REQUEST_V21 = "knowledge-operation-request/v21"
+WORKSPACE_ARGUMENTS = {"ontology.branch.list": ("limit", "cursor"),
+                       "ontology.proposal.create": ("branch", "expectedMainCommit", "expectedBranchCommit", "expectedPolicySha256"),
+                       "ontology.branch.create": ("branch", "expectedMainCommit", "title", "description"),
+                       "ontology.branch.inspect": ("branch",),
+                       "ontology.proposal.comment": ("proposal", "expectedProposalSha256", "task", "action", "thread", "text"),
+                       "ontology.branch.records": ("branch", "expectedBranchCommit", "expectedMainCommit",
+                                                   "expectedPolicySha256", "collection", "limit", "cursor"),
+                       "ontology.branch.rebase.status": ("branch",),
+                       "ontology.branch.rebase.apply": ("branch", "expectedMainCommit", "expectedBranchCommit",
+                                                        "expectedPolicySha256", "expectedReportSha256", "resolutionsWire"),
+                       "ontology.source.inspect": ("branch",),
+                       "ontology.source.prepare": ("branch", "layer", "intentWire", "nextRevision"),
+                       "ontology.source.save": ("draft", "expectedDraftSha256"),
+                       "ontology.source.save-new": ("draft", "expectedDraftSha256", "branch", "title", "description"),
+                       "ontology.source.recover": ("draft", "expectedDraftSha256")}
+MERGE_ARGUMENTS = {"ontology.merge.status": (), "ontology.merge.inspect": ()}
+SOURCE_ARGUMENTS = {"ontology.source.inspect": ("base",), "ontology.source.prepare": ("base", "layer", "intentWire", "nextRevision"),
+                    "ontology.source.publish": ("draft", "expectedDraftSha256", "branch")}
+ONTOLOGY_ARGUMENTS = {
+    "ontology.proposal.list": ("limit",),
+    "ontology.proposal.inspect": ("proposal",),
+    "ontology.proposal.review": ("proposal", "expectedProposalSha256", "decision", "task", "reason"),
+}
 BACKUP_ARGUMENTS = {
     "backup.preview": ("destination",),
     "backup.write": ("destination", "requestId", "expectedPreviewSha256"),
@@ -82,24 +125,6 @@ WRITES = frozenset(
 ) | (INTAKE_ARGUMENTS.keys() - {"intake.completion-plan", "intake.completion-refresh"})
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
-
-
-def private_path(root, relative, *, allow_missing=False):
-    path = local_path(relative)
-    if path.parts[0] != "_internal":
-        raise StoreError("Operations host state must be private")
-    for index in range(1, len(path.parts) + 1):
-        current = root / Path(*path.parts[:index])
-        try:
-            info = current.lstat()
-        except FileNotFoundError:
-            if allow_missing and index == len(path.parts):
-                continue
-            raise
-        required = stat.S_ISREG if index == len(path.parts) else stat.S_ISDIR
-        if not required(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise StoreError("Operations state requires private operator-owned paths")
-    return root / path
 
 
 def private_store_path(root, dsn):
@@ -135,7 +160,34 @@ def load_host(root, relative):
     host = decode(raw)
     if not isinstance(host, dict):
         raise StoreError("Invalid operations host")
-    browse_host = host.get("format") == "knowledge-operations-host/v11"
+    workspace_host = host.get("format") == "knowledge-operations-host/v17"
+    well_id = None
+    if workspace_host:
+        well_id = host.pop("wellId", None)
+        host["format"] = "knowledge-operations-host/v16"
+    source_host = host.get("format") == "knowledge-operations-host/v16"
+    source_bindings = None
+    if source_host:
+        from ontology_source_proposal import _stable
+        stable_raw, stable_pin = _stable(path, cap=MAX_REQUEST_BYTES)
+        if stable_raw != raw or stable_pin["mode"] != 0o600:
+            raise StoreError("Ontology source host changed or has invalid permissions")
+        source_bindings = host.pop("ontologySources", None)
+        host["format"] = "knowledge-operations-host/v15"
+    object_host = host.get("format") == "knowledge-operations-host/v15"
+    if object_host:
+        # V15 retains the complete V14 registration and adds only the object-set query verb.
+        host["format"] = "knowledge-operations-host/v14"
+    branching_host = host.get("format") == "knowledge-operations-host/v14"
+    if branching_host:
+        # V14 retains the complete V13 registration and adds only the ontology branching verbs.
+        host["format"] = "knowledge-operations-host/v13"
+    ontology_host = host.get("format") == "knowledge-operations-host/v13"
+    if ontology_host:
+        # V13 retains the complete V12 registration and adds only the ontology proposal verbs.
+        host["format"] = "knowledge-operations-host/v12"
+    recovery_host = host.get("format") == "knowledge-operations-host/v12"
+    browse_host = recovery_host or host.get("format") == "knowledge-operations-host/v11"
     if browse_host:
         # V11 retains the complete V10 registration and adds only the explicit
         # native browse grant. Normalize locally for the unchanged V10 checks.
@@ -230,6 +282,13 @@ def load_host(root, relative):
                     ARGUMENTS | TRANSFER_ARGUMENTS | REVIEW_ARGUMENTS if host["format"] == "knowledge-operations-host/v3" else
                     ARGUMENTS | TRANSFER_ARGUMENTS | REVIEW_ARGUMENTS | INTAKE_ARGUMENTS |
                     ({"collection.browse": ()} if browse_host else {}) |
+                    (RECOVERY_ARGUMENTS if recovery_host else {}) |
+                    (ONTOLOGY_ARGUMENTS if ontology_host else {}) |
+                    (BRANCHING_ARGUMENTS if branching_host else {}) |
+                    (OBJECT_ARGUMENTS if object_host else {}) |
+                    (SOURCE_ARGUMENTS if source_host else {}) |
+                    (MERGE_ARGUMENTS if source_host else {}) |
+                    (WORKSPACE_ARGUMENTS if workspace_host else {}) |
                     (BACKUP_ARGUMENTS if host["format"] == "knowledge-operations-host/v10" else
                      {"backup.preview": BACKUP_ARGUMENTS["backup.preview"]}
                      if host["format"] == "knowledge-operations-host/v9" else {})
@@ -294,7 +353,19 @@ def load_host(root, relative):
                         group["controlRef"] != targets[0]["sourceRef"]):
                     raise StoreError("Publication group control basis must be its first registered target")
     if browse_host:
-        host["format"] = "knowledge-operations-host/v11"
+        host["format"] = ("knowledge-operations-host/v15" if object_host else
+                          "knowledge-operations-host/v14" if branching_host else
+                          "knowledge-operations-host/v13" if ontology_host else
+                          "knowledge-operations-host/v12" if recovery_host else "knowledge-operations-host/v11")
+    if source_host:
+        from mimwell.host.ontology_source import validate_registration
+        validate_registration(source_bindings, host["authorities"])
+        host["format"] = "knowledge-operations-host/v16"
+        host["ontologySources"] = source_bindings
+    if workspace_host:
+        from mimwell.host.ontology_workspace import validate_registration as validate_workspace_registration
+        validate_workspace_registration(well_id, source_bindings)
+        host["format"], host["wellId"] = "knowledge-operations-host/v17", well_id
     return host
 
 
@@ -305,6 +376,48 @@ def validate_request(request):
     specific shared-validator exception subclasses are not wire contracts.
     """
     fields(request, ("format", "authority", "operation", "arguments"))
+    if request["format"] == REQUEST_V21:
+        if not isinstance(request["authority"], str) or not 1 <= len(request["authority"]) <= 2000:
+            raise StoreError("An exact native authority alias is required")
+        from mimwell.host.ontology_workspace import validate_arguments as validate_workspace_arguments
+        validate_workspace_arguments(request["operation"], request["arguments"])
+        return
+    if request["format"] == REQUEST_V20:
+        if not isinstance(request["authority"], str) or not 1 <= len(request["authority"]) <= 2000:
+            raise StoreError("An exact native authority alias is required")
+        from ontology_merge_checked import validate_arguments as validate_checked_merge_arguments
+        validate_checked_merge_arguments(request["operation"], request["arguments"])
+        return
+    if request["format"] == REQUEST_V19:
+        if not isinstance(request["authority"], str) or not 1 <= len(request["authority"]) <= 2000:
+            raise StoreError("An exact native authority alias is required")
+        from ontology_rebase_checked import validate_arguments as validate_checked_rebase_arguments
+        validate_checked_rebase_arguments(request["operation"], request["arguments"])
+        return
+    if request["format"] == REQUEST_V18:
+        if not isinstance(request["authority"], str) or not 1 <= len(request["authority"]) <= 2000:
+            raise StoreError("An exact native authority alias is required")
+        from mimwell.host.ontology_source import validate_arguments as validate_source_arguments
+        validate_source_arguments(request["operation"], request["arguments"])
+        return
+    if request["format"] == REQUEST_V17:
+        if not isinstance(request["authority"], str) or not 1 <= len(request["authority"]) <= 2000:
+            raise StoreError("An exact native authority alias is required")
+        from object_set_host import validate_arguments as validate_object_arguments
+        validate_object_arguments(request["operation"], request["arguments"])
+        return
+    if request["format"] in ("knowledge-operation-request/v15", "knowledge-operation-request/v16"):
+        if not isinstance(request["authority"], str) or not 1 <= len(request["authority"]) <= 2000:
+            raise StoreError("An exact native authority alias is required")
+        from ontology_proposal_host import validate_arguments
+        validate_arguments(request["operation"], request["arguments"], request["format"])
+        return
+    if request["format"] == "knowledge-operation-request/v14":
+        if not isinstance(request["authority"], str) or not 1 <= len(request["authority"]) <= 2000:
+            raise StoreError("An exact native authority alias is required")
+        from native_proposal_recovery import validate_arguments
+        validate_arguments(request["operation"], request["arguments"])
+        return
     if request["format"] == "knowledge-operation-request/v13":
         if not isinstance(request["authority"], str) or not 1 <= len(request["authority"]) <= 2000:
             raise StoreError("An exact native authority alias is required")
@@ -554,6 +667,9 @@ def execute(store, operation, args, *, actor, at, _native_data=False):
         return store.propose(mutation, value, actor, at=at)
     if operation == "proposal.propose":
         return store.propose(args["request"], args["record"], actor, at=at)
+    if operation == "proposal.reconcile":
+        from native_proposal_recovery import reconcile
+        return reconcile(store, args, actor=actor, at=at)
     if operation == "proposal.inspect":
         return store.inspect(args["proposal"], actor, at=at)
     if operation == "proposal.list":
@@ -742,8 +858,48 @@ def run(root, host_config, request, *, actor, clock=utcnow, authorize=None, max_
         from knowledge_operation_file_records import run_record_authority
         return run_record_authority(root, host_config, host, selected_file, request, actor=actor,
                                     clock=clock, authorize=authorize, max_response_bytes=max_response_bytes)
+    if request["format"] == "knowledge-operation-request/v14" and (
+        host["format"] not in ("knowledge-operations-host/v12", "knowledge-operations-host/v13", "knowledge-operations-host/v14", "knowledge-operations-host/v15", "knowledge-operations-host/v16", "knowledge-operations-host/v17")
+        or request["authority"] not in host["authorities"]
+    ):
+        raise StoreError("Proposal recovery requires an explicit v12 native registration")
+    if request["format"] == "knowledge-operation-request/v15" and (
+        host["format"] not in ("knowledge-operations-host/v13", "knowledge-operations-host/v14", "knowledge-operations-host/v15", "knowledge-operations-host/v16", "knowledge-operations-host/v17")
+        or request["authority"] not in host["authorities"]
+    ):
+        raise StoreError("Ontology proposals require an explicit v13 native registration")
+    if request["format"] == "knowledge-operation-request/v16" and (
+        host["format"] not in ("knowledge-operations-host/v14", "knowledge-operations-host/v15", "knowledge-operations-host/v16", "knowledge-operations-host/v17")
+        or request["authority"] not in host["authorities"]
+    ):
+        raise StoreError("Ontology branching requires an explicit v14 native registration")
+    if request["format"] == REQUEST_V21 and (
+        host["format"] != "knowledge-operations-host/v17"
+        or request["authority"] not in host["authorities"]
+    ):
+        raise StoreError("Native branch workspaces require an explicit v17 registration")
+    if request["format"] == REQUEST_V19 and (
+        host["format"] not in ("knowledge-operations-host/v16", "knowledge-operations-host/v17")
+        or request["authority"] not in host["authorities"]
+    ):
+        raise StoreError("Checked ontology rebase requires an explicit v16 native registration")
+    if request["format"] == REQUEST_V20 and (
+        host["format"] not in ("knowledge-operations-host/v16", "knowledge-operations-host/v17")
+        or request["authority"] not in host["authorities"]
+    ):
+        raise StoreError("Checked ontology merge requires an explicit v16 native registration")
+    if request["format"] == REQUEST_V18 and (
+        host["format"] not in ("knowledge-operations-host/v16", "knowledge-operations-host/v17")
+        or request["authority"] not in host["authorities"]
+    ):
+        raise StoreError("Ontology source changes require an explicit v16 native registration")
+    if request["format"] == REQUEST_V17 and (
+        host["format"] not in ("knowledge-operations-host/v15", "knowledge-operations-host/v16", "knowledge-operations-host/v17")
+        or request["authority"] not in host["authorities"]
+    ):
+        raise StoreError("Object queries require an explicit v15 native registration")
     if request["format"] == "knowledge-operation-request/v13" and (
-        host["format"] != "knowledge-operations-host/v11"
+        host["format"] not in ("knowledge-operations-host/v11", "knowledge-operations-host/v12", "knowledge-operations-host/v13", "knowledge-operations-host/v14", "knowledge-operations-host/v15", "knowledge-operations-host/v16", "knowledge-operations-host/v17")
         or request["authority"] not in host["authorities"]
     ):
         raise StoreError("Native browsing requires an explicit v11 host registration")
@@ -767,12 +923,40 @@ def run(root, host_config, request, *, actor, clock=utcnow, authorize=None, max_
                                    clock=clock, authorize=authorize, max_response_bytes=max_response_bytes)
     selected = host["authorities"].get(request["authority"])
     operation, args = request["operation"], request["arguments"]
-    if selected is None or operation not in selected["grants"].get(actor, []):
+    if (selected is None or operation not in selected["grants"].get(actor, [])
+            or operation == "proposal.reconcile" and "proposal.inspect" not in selected["grants"].get(actor, [])):
         raise StoreError("Operation unavailable")
+    if (host["format"] == "knowledge-operations-host/v17" and request["format"] != REQUEST_V21
+            and operation in ("ontology.branch.create", "ontology.branch.list", "ontology.source.prepare", "ontology.source.publish", "ontology.proposal.create")):
+        raise StoreError("Workspace branch operations require the current workspace contract")
+    if (host["format"] == "knowledge-operations-host/v17" and request["format"] != REQUEST_V19
+            and operation in ("ontology.rebase.status", "ontology.rebase.apply")):
+        raise StoreError("Managed workspace rebase requires the checked contract")
+    if (host["format"] == "knowledge-operations-host/v17" and request["format"] != REQUEST_V20
+            and operation in ("ontology.merge", "ontology.merge.status", "ontology.merge.inspect")):
+        raise StoreError("Managed workspace merge requires the checked contract")
+    if request["format"] == REQUEST_V21:
+        from mimwell.host.ontology_workspace import run_workspace_operation
+        return run_workspace_operation(root, host_config, host, selected, request, actor=actor, clock=clock,
+                                       authorize=authorize, max_response_bytes=max_response_bytes, load_host=load_host)
+    if request["format"] == REQUEST_V18:
+        from mimwell.host.ontology_source import run_source_operation
+        return run_source_operation(root, host_config, host, selected, request, actor=actor, clock=clock,
+                                    authorize=authorize, max_response_bytes=max_response_bytes, load_host=load_host)
+    if request["format"] == REQUEST_V17:
+        from object_set_host import run_object_operation
+        return run_object_operation(root, host_config, host, selected, request, actor=actor, clock=clock,
+                                    authorize=authorize, max_response_bytes=max_response_bytes,
+                                    load_host=load_host)
+    if request["format"] in ("knowledge-operation-request/v15", "knowledge-operation-request/v16", REQUEST_V19, REQUEST_V20):
+        from ontology_proposal_host import run_ontology_operation
+        return run_ontology_operation(root, host_config, host, selected, request, actor=actor, clock=clock,
+                                      authorize=authorize, max_response_bytes=max_response_bytes,
+                                      load_host=load_host)
     if operation in BACKUP_ARGUMENTS:
-        if operation == "backup.preview" and host["format"] not in ("knowledge-operations-host/v9", "knowledge-operations-host/v10", "knowledge-operations-host/v11"):
+        if operation == "backup.preview" and host["format"] not in ("knowledge-operations-host/v9", "knowledge-operations-host/v10", "knowledge-operations-host/v11", "knowledge-operations-host/v12", "knowledge-operations-host/v13", "knowledge-operations-host/v14", "knowledge-operations-host/v15", "knowledge-operations-host/v16", "knowledge-operations-host/v17"):
             raise StoreError("Backup preview requires a v9 or v10 host registration")
-        if operation != "backup.preview" and host["format"] not in ("knowledge-operations-host/v10", "knowledge-operations-host/v11"):
+        if operation != "backup.preview" and host["format"] not in ("knowledge-operations-host/v10", "knowledge-operations-host/v11", "knowledge-operations-host/v12", "knowledge-operations-host/v13", "knowledge-operations-host/v14", "knowledge-operations-host/v15", "knowledge-operations-host/v16", "knowledge-operations-host/v17"):
             raise StoreError("Backup writer operations require a v10 host registration")
         destination = host["backupDestinations"].get(args["destination"])
         if destination is None or destination["authority"] != request["authority"]:

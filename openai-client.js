@@ -123,6 +123,7 @@ export function toOpenAIRequest(params) {
   if (params.max_tokens) body.max_completion_tokens = params.max_tokens;
   const tools = toOpenAITools(params.tools);
   if (tools) body.tools = tools;
+  if (tools && params.tool_choice && params.tool_choice.type === "none") body.tool_choice = "none";
   return body;
 }
 

@@ -20,6 +20,8 @@ RUN PYTHONDONTWRITEBYTECODE=1 python3 scripts/write_source_receipt.py \
  && git init -q \
  && git add -A \
  && PYTHONDONTWRITEBYTECODE=1 python3 scripts/build-portal-site.py \
+ && mkdir -p /tmp/mimwell-served-full \
+ && if [ -d _internal/served-full ]; then cp -R _internal/served-full/. /tmp/mimwell-served-full/; fi \
  && mkdir -p /tmp/mimwell-source-attestation \
  && PYTHONDONTWRITEBYTECODE=1 python3 scripts/write_source_receipt.py \
       "$ASTROLIFT_SOURCE_COMMIT" _site/app/brain.json \
@@ -36,9 +38,16 @@ COPY --from=stage /src/scripts /opt/brain/scripts
 COPY --from=stage /src/schemas /opt/brain/schemas
 COPY --from=stage /src/_site /srv/brain
 COPY --from=stage --chown=0:0 /tmp/mimwell-source-attestation/ /opt/brain/private/
+# Full copies kept by redact-served.py (#588); never under /srv/brain. The MCP server uses them only
+# while receipt.json beside them records the digest of the app/ file this image serves.
+COPY --from=stage --chown=0:0 /tmp/mimwell-served-full/ /opt/brain/private/served-full/
 COPY runtime/portal-container/nginx.conf runtime/portal-container/gunicorn.conf.py runtime/portal-container/app-gunicorn.conf.py runtime/portal-container/start.sh /opt/brain/portal/
-RUN chown root:root /opt/brain/private \
+RUN chown -R root:root /opt/brain/private \
  && chmod 0555 /opt/brain/private \
+ && if [ -d /opt/brain/private/served-full ]; then \
+      chmod 0555 /opt/brain/private/served-full \
+      && find /opt/brain/private/served-full -type f -exec chmod 0444 {} +; \
+    fi \
  && if [ -f /opt/brain/private/source-receipt.json ]; then \
       chown root:root /opt/brain/private/source-receipt.json \
       && chmod 0444 /opt/brain/private/source-receipt.json; \

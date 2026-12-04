@@ -153,11 +153,12 @@ class ContextSnapshot:
     """
 
     def __init__(self, brain, *, boundary, brain_revision, as_of, recipe, collection=None, references=None,
-                 freshness=None, corpus=None, usage_log_scope=None):
+                 freshness=None, corpus=None, usage_log_scope=None, marking_schema=None):
         _text(brain_revision, "brain revision")
         timestamp(as_of)
         self._boundary = boundary
         self._corpus = corpus
+        self._marking_schema = marking_schema
         self._usage_log_scope = usage_log_scope
         self._graph = boundary.graph(brain)
         self._recipe = deepcopy(recipe)
@@ -196,6 +197,11 @@ class ContextSnapshot:
     @property
     def revisions(self):
         return deepcopy(self._revisions)
+
+    @property
+    def read_principal(self):
+        """Host-only canonical policy principal, independently of credential aliases."""
+        return self._boundary.principal
 
     @property
     def audience_class(self):
@@ -269,22 +275,51 @@ class ContextSnapshot:
         """Explicitly refresh a derived audience projection; never edit the authority."""
         return projection.refresh(self.semantic_material(), self.basis(), self._authorization['principal'], previous)
 
-    def semantic_search(self, request, projection, manifest, *, graph_hops=0, fallback=False):
-        """Selected pilot only; the existing search() contract remains lexical."""
+    def semantic_search(self, request, projection, manifest, *, graph_hops=0, fallback=False,
+                        source_support=None, revalidate=None, uncalibrated_pilot=False):
+        """Semantic serving requires source support and a fresh host release guard.
+
+        The trusted release guard must reauthenticate current credentials and
+        principal mappings at a fresh host clock, rebuild the read boundary, and
+        only then return the fresh semantic_basis(). Basis equality alone does not
+        validate token, register or credential state. semantic_endpoint.py supplies
+        an explicit context-bearer bridge; it does not supply a qualified reader.
+        Explicit uncalibrated pilots retain their historical observation behavior;
+        they are not a production no-answer policy. Ordinary search() stays lexical.
+        """
         from semantic_search import search
         lexical = self.search(request)  # Reuse the exact closed request/basis validation.
         if self._freshness is not None and self._freshness['state'] != 'current':
             raise ContextError('Semantic search requires a current source projection')
+        if type(uncalibrated_pilot) is not bool:
+            raise ContextError('Semantic pilot selection must be a trusted boolean')
+        if uncalibrated_pilot and source_support is not None:
+            raise ContextError('Semantic pilot and source-support serving cannot be mixed')
+        if not uncalibrated_pilot and (source_support is None or not callable(revalidate)):
+            raise ContextError('Semantic source support and fresh authorization are unavailable')
+        original = self.semantic_basis() if not uncalibrated_pilot else None
         try:
-            return search(self.semantic_material(), self._graph['edges'], request, self._authorization,
-                          projection, manifest, basis=self.basis(), graph_hops=graph_hops)
+            result = search(self.semantic_material(), self._graph['edges'], request, self._authorization,
+                            projection, manifest, basis=self.basis(), graph_hops=graph_hops,
+                            source_support=source_support, uncalibrated_pilot=uncalibrated_pilot,
+                            marking_schema=self._marking_schema)
         except (ValueError, OSError, KeyError, TypeError, RuntimeError):
+            if not uncalibrated_pilot:
+                raise ContextError('Semantic source-support assessment is unavailable') from None
             if not fallback:
                 raise
             lexical['gaps'].append({'state': 'unavailable', 'reason': 'semantic-projection-unavailable'})
             if len(encode(lexical)) > request['budget']['maxBytes']:
                 raise ContextError('maxBytes cannot hold the fallback response') from None
             return lexical
+        if not uncalibrated_pilot:
+            try:
+                current = revalidate()
+                if encode(current) != encode(original):
+                    raise ContextError('Semantic source or authorization changed before release')
+            except Exception:
+                raise ContextError('Semantic source or authorization changed before release') from None
+        return result
 
     def compile(self, request):
         validate_request(request)

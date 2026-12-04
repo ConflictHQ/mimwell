@@ -10,7 +10,9 @@ graph, pack and unfiltered-artifact checks. tests/test_access_gate.py runs both
 engines over shared fixtures, so the copy cannot drift silently.
 
 The modes match makeAccess:
-  * no `access` block: open. Every predicate permits, filters return their input.
+  * no `access` block, or null: CLOSED (#637), the same lockdown as a block this
+    module cannot parse. A well says it is open with `"access": {"open": true}`.
+  * `{"open": true}` alone: open. Every predicate permits, filters return their input.
   * a valid block that restricts nothing: open, but `is_owner` checks owners.
   * owners and restricted tools, no paths: paths stay open, tools are gated.
   * restricted paths: the full gate.
@@ -26,6 +28,7 @@ an owner or reader; caller-supplied principal lists are not accepted.
 from __future__ import annotations
 
 import re
+import kind_map
 from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.parse import unquote
@@ -51,7 +54,11 @@ _FILE_TOKEN = re.compile(
 _TRAILING_DOTS = re.compile(r"\.+\Z")
 
 _KNOWN_KEYS = frozenset({"owners", "admins", "restricted", "owner_only", "privateDocs",
-                         "restricted_tools", "owner_only_tools"})
+                         "restricted_tools", "owner_only_tools", "open", "clearance"})
+# The four marking levels, least to most restrictive (scripts/markings.py MARKINGS).
+CLEARANCE_LEVELS = ("public", "internal", "confidential", "client-restricted")
+MISSING_ACCESS = ("no access block: a well is closed by default; declare "
+                  '`"access": {"open": true}` to publish it openly, or declare `access.owners` to restrict it')
 _RULE_KEYS = ("restricted", "owner_only", "privateDocs")
 # The artifacts access.js scrubs per reader (ARTIFACT_FILTERS). A Python host
 # that does not carry those filters must not serve these raw to a reader.
@@ -215,15 +222,41 @@ def _string_list(value, problems, where):
     return out
 
 
+def _parse_clearance(raw, problems):
+    """`access.clearance` (#636): {level: [reader, ...]} over the four marking levels."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        problems.append("access.clearance must be an object")
+        return {}
+    out = {}
+    for level, readers in raw.items():
+        if level.startswith("$"):
+            continue
+        if level not in CLEARANCE_LEVELS:
+            problems.append(f"access.clearance: unknown level {level}")
+            continue
+        out[level] = _string_list(readers, problems, f"access.clearance.{level}")
+    return out
+
+
 def _parse(raw):
     problems = []
     if raw is None:
-        return {"present": False, "problems": problems, "owners": [], "rules": [], "tools": []}
+        return {"present": True, "problems": [MISSING_ACCESS], "owners": [], "rules": [], "tools": [], "clearance": {}}
     if not isinstance(raw, dict):
-        return {"present": True, "problems": ["access must be an object"], "owners": [], "rules": [], "tools": []}
+        return {"present": True, "problems": ["access must be an object"], "owners": [], "rules": [], "tools": [], "clearance": {}}
     for key in raw:
         if not key.startswith("$") and key not in _KNOWN_KEYS:
             problems.append(f"unknown access key: {key}")
+    if "open" in raw:
+        others = [key for key in raw if not key.startswith("$") and key != "open"]
+        if raw["open"] is not True:
+            problems.append("access.open must be true")
+        elif others:
+            problems.append("access.open cannot be combined with other access keys")
+        else:
+            return {"present": False, "problems": problems, "owners": [], "rules": [], "tools": [], "clearance": {}}
     owners = (_string_list(raw.get("owners"), problems, "access.owners")
               + _string_list(raw.get("admins"), problems, "access.admins"))
     rules = []
@@ -261,7 +294,9 @@ def _parse(raw):
             rules.append(_Rule(rule, readers))
     tools = (_string_list(raw.get("restricted_tools"), problems, "access.restricted_tools")
              + _string_list(raw.get("owner_only_tools"), problems, "access.owner_only_tools"))
-    return {"present": True, "problems": problems, "owners": owners, "rules": rules, "tools": tools}
+    clearance = _parse_clearance(raw.get("clearance"), problems)
+    return {"present": True, "problems": problems, "owners": owners, "rules": rules, "tools": tools,
+            "clearance": clearance}
 
 
 def _principal_spec(spec):
@@ -298,7 +333,8 @@ class Gate:
         self._config = access_cfg
         parsed = _parse(access_cfg)
         problems = list(parsed["problems"])
-        specs = parsed["owners"] + [spec for rule in parsed["rules"] for spec in rule.readers]
+        specs = (parsed["owners"] + [spec for rule in parsed["rules"] for spec in rule.readers]
+                 + [spec for readers in parsed["clearance"].values() for spec in readers])
         if any(_malformed_typed_spec(spec) for spec in specs):
             problems.append("access policy contains an unknown or malformed typed principal")
         principals = None
@@ -309,7 +345,6 @@ class Gate:
                 principals = Principals(register)
             except PrincipalError as exc:
                 register_problems.append(f"person register: {exc}")
-        specs = parsed["owners"] + [spec for rule in parsed["rules"] for spec in rule.readers]
         uses_principals = parsed["present"] and not problems and any(_principal_spec(s) for s in specs)
         if uses_principals and register_problems:
             problems.extend(register_problems)
@@ -321,6 +356,7 @@ class Gate:
         self._owners = () if self.lockdown else tuple(parsed["owners"])
         self._rules = () if self.lockdown else tuple(parsed["rules"])
         self._tools = frozenset() if self.lockdown else frozenset(parsed["tools"])
+        self._clearance = {} if self.lockdown else parsed["clearance"]
         self._verified_identity = ContextVar(f"access-gate-identity-{id(self)}", default=None)
         if not self.present:
             self._mode = "open"
@@ -379,6 +415,20 @@ class Gate:
         identity = _identity(email)
         return (bool(identity) or bool(self._verified_identity.get())) and any(
             self._matches(spec, identity) for spec in self._owners)
+
+    def clearance_for(self, email):
+        """The highest marking level `access.clearance` grants the reader; `public` when none (#636).
+
+        A lockdown or open gate grants nothing. Readers are matched as owners are.
+        """
+        identity = _identity(email)
+        if not identity and not self._verified_identity.get():
+            return CLEARANCE_LEVELS[0]
+        best = CLEARANCE_LEVELS[0]
+        for level in CLEARANCE_LEVELS[1:]:
+            if any(self._matches(spec, identity) for spec in self._clearance.get(level, ())):
+                best = level
+        return best
 
     def _rules_for(self, path):
         key = normalize_path(path).lower()
@@ -659,8 +709,7 @@ class Gate:
         counts = self.graph_metadata(self.filter_graph(graph, email))["counts"]
         populated = {kind["id"] for kind in kinds
                      if any(counts["by_kind"].get(name, 0) > 0
-                            for name in (kind.get("node") if isinstance(kind.get("node"), list)
-                                         else [kind.get("node")]) if name)}
+                            for name in kind_map.declared_node_kinds(kind))}
         ids = {kind["id"] for kind in kinds}
         substrate = manifest.get("substrate") if isinstance(manifest.get("substrate"), dict) else {}
         graduation = substrate.get("graduation") if isinstance(substrate.get("graduation"), dict) else {}
@@ -706,6 +755,9 @@ class Gate:
         if not isinstance(config, dict):
             return config
         out = {key: value for key, value in config.items() if key != "access"}
+        if isinstance(out.get("brain"), dict) and "collectionAuthority" in out["brain"]:
+            out["brain"] = {key: value for key, value in out["brain"].items()
+                            if key not in ("collectionAuthority", "stores")}
         if isinstance(out.get("pages"), list):
             out["pages"] = [page for page in out["pages"] if self.page_allowed(page, email)]
         portal = out.get("portal")

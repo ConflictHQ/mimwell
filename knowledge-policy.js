@@ -3,6 +3,10 @@
 export class PolicyError extends Error {}
 const ACL = ["readers", "proposers", "committers", "reviewers"];
 const RULES = [...ACL, "fastAuto", "separateReview", "allowDelete", "retentionDays"];
+// Mirrors LAYER_KIND in scripts/knowledge_policy.py (#569): a layer's tier is declared on the resource.
+export const LAYER_KIND = "ontology-layer";
+const LAYER_PATH = /^profiles\/[A-Za-z0-9][A-Za-z0-9._-]*\.json$/;
+export const layerRule = (id, mutability) => `ontology layer ${id} is protected (kind ${LAYER_KIND}, mutability ${mutability}); a direct change is refused, so change it through a reviewed proposal`;
 const clone = value => JSON.parse(JSON.stringify(value));
 export const canonical = value => Array.isArray(value) ? `[${value.map(canonical).join(",")}]` :
   value && typeof value === "object" ? `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonical(value[k])}`).join(",")}}` : JSON.stringify(value);
@@ -25,7 +29,7 @@ export function localPath(value) {
 // keyword is rejected, rather than silently weakening a future contract.
 export function validate(schema, value, root = schema, depth = 0) {
   if (depth > 100) throw new PolicyError("schema nesting limit exceeded");
-  const known = new Set(["$schema", "$id", "$defs", "$ref", "title", "description", "x-mimwell", "x-conflict", "type", "properties", "required", "additionalProperties", "items", "enum", "const", "pattern", "minLength", "minimum"]);
+  const known = new Set(["$schema", "$id", "$defs", "$ref", "title", "description", "x-mimwell", "type", "properties", "required", "additionalProperties", "items", "enum", "const", "pattern", "minLength", "minimum"]);
   if (Object.keys(schema).some(k => !known.has(k))) throw new PolicyError("unsupported policy schema keyword");
   if (schema.$ref) {
     if (!schema.$ref.startsWith("#/$defs/")) throw new PolicyError("only local schema definitions are supported");
@@ -77,7 +81,16 @@ export async function makePolicy(input, ontology, schemas) {
     }
   }
   for (const r of resources.values()) {
-    if (!scopes.has(r.scope) || !kinds.has(r.kind)) throw new PolicyError("resource names an unknown scope or ontology kind");
+    const layer = r.kind === LAYER_KIND;
+    if (!scopes.has(r.scope) || !(layer || kinds.has(r.kind))) throw new PolicyError("resource names an unknown scope or ontology kind");
+    if (layer) {
+      if (!LAYER_PATH.test(r.id)) throw new PolicyError("an ontology-layer resource id must be profiles/<layer>.json");
+      if (!["slow", "anchor"].includes(r.mutability)) throw new PolicyError("an ontology-layer resource declares mutability slow or anchor");
+      if (!("sha256" in r)) throw new PolicyError("an ontology-layer resource pins the layer's sha256");
+      let owner = scopes.get(r.scope);
+      while (!("reviewers" in owner.rules)) owner = scopes.get(owner.parent);
+      if (!owner.rules.reviewers.length) throw new PolicyError("an ontology-layer resource needs a reviewer grant");
+    } else if ("mutability" in r || "sha256" in r) throw new PolicyError("only an ontology-layer resource declares mutability or a pinned sha256");
     if (r.retentionSince !== null) time(r.retentionSince);
   }
   const selectors = new Set();
@@ -123,7 +136,7 @@ export async function makePolicy(input, ontology, schemas) {
     result.practiceChain = chain; result.exceptions = applied;
     if (!rules.readers.includes(actor)) return deny("read access denied");
     if (operation === "read") {result.allowed = true; return result;}
-    const tier = kinds.get(resource.kind);
+    const tier = resource.kind === LAYER_KIND ? resource.mutability : kinds.get(resource.kind);
     if (tier === "anchor") return deny("anchor knowledge cannot be mutated through this gate");
     if (request.mutation === "read") return deny("a write operation requires a mutation");
     if (request.expectedRevision !== trusted.currentRevision) return deny("stale revision; propose again against the current record");
@@ -173,7 +186,11 @@ export async function makePolicy(input, ontology, schemas) {
     if (matches.length > 1 && (matches[0].source !== null) === (matches[1].source !== null)) throw new PolicyError("ambiguous lifecycle strategy");
     return matches.length ? clone(matches[0]) : null;
   }
-  return {binding, document, resources, kinds, evaluate, lifecycleStrategy};
+  const layerRefusal = id => {
+    const r = resources.get(id);
+    return r && r.kind === LAYER_KIND ? layerRule(id, r.mutability) : null;
+  };
+  return {binding, document, resources, kinds, evaluate, lifecycleStrategy, layerRefusal};
 }
 
 export async function loadPolicy(env, config) {

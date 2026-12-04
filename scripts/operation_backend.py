@@ -27,7 +27,7 @@ def supports(driver, operation):
 
 
 def select_backend(root, selected):
-    from knowledge_operations import private_path
+    from private_paths import private_path
 
     if 'connection' not in selected:
         path = private_path(root, selected['path'])

@@ -1,7 +1,9 @@
 """Shared registered source capture and extraction using existing native engines."""
 
 from copy import deepcopy
+from datetime import datetime
 from functools import partial
+import json
 from pathlib import Path
 
 from brain_federation import fields
@@ -14,6 +16,17 @@ from knowledge_store import StoreError
 from maintenance_audit import audit, operation as log_operation
 
 MAX_SOURCE_BYTES = 16 * 1024 * 1024
+
+
+def extraction_vaulter(root, actor, now):
+    """The extraction vaulting step when the well's client config opts in (`intake.vaultize`, #775), else None."""
+    try:
+        config = json.loads((Path(root) / "client.config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    from intake_secrets import opted_in_vaultizer
+    return opted_in_vaultizer(Path(root), config, principal={"id": actor, "kind": "person"},
+                        now=datetime.fromisoformat(now.replace("Z", "+00:00")))
 
 
 def list_sources(root, selected, store, args, *, actor, at, guard):
@@ -194,5 +207,6 @@ def run_source(root, selected, store, operation, args, *, actor, clock, guard):
             }, boundary().now
         if operation != "source.extract" or args["expectedProfileSha256"] != fingerprint(profile):
             raise StoreError("Extraction selection changed; preview again")
-        result = extract_capture(boundary, registered, capsule, expected_sha256=digest, profile=profile, log=log)
+        result = extract_capture(boundary, registered, capsule, expected_sha256=digest, profile=profile, log=log,
+                                 vaultize=extraction_vaulter(root, actor, boundary().now))
         return result, boundary().now

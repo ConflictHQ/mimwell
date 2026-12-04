@@ -17,10 +17,10 @@ from brain_snapshot import (AdmittedRestoreContext, _assert_restore_context_basi
                             _snapshot_admission, _sticky_restore_guard, _validate_plan, capture, restore)
 from context_bundle import encode
 from context_host import decode
-from knowledge_operations import private_path
 from knowledge_policy import fingerprint
 from knowledge_store import SQLiteAuthority, StoreError, utcnow
 from maintenance_audit import audit, operation as audit_operation
+from private_paths import private_path
 
 HOST_FORMAT = "store-maintenance-host/v1"
 HOST_FORMAT_V2 = "store-maintenance-host/v2"

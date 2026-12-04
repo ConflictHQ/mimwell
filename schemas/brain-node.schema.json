@@ -133,6 +133,15 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*:\\S+$",
       "description": "Scope address (`<level>:<id>`) of the brain that compiled this node, from client.config.json scope (id defaults to client.slug). Lets access narrowing and federation filter by scope, not only by kind."
+    },
+    "marking": {
+      "enum": [
+        "public",
+        "internal",
+        "confidential",
+        "client-restricted"
+      ],
+      "description": "Record-level marking (docs/primitives/typed-properties-markings.md): a reader whose clearance is below it sees only the record's id and kind. Set by a source adapter from its configuration, e.g. github.marking."
     }
   }
 }

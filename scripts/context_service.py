@@ -89,6 +89,8 @@ def create_application():
         publication_registry = os.environ.get('BRAIN_APP_PUBLICATION_REGISTRY')
         host_brain_id = os.environ.get('BRAIN_APP_HOST_BRAIN_ID')
         host_environment_id = os.environ.get('BRAIN_APP_ENVIRONMENT_ID')
+        if bool(os.environ.get('BRAIN_APP_METRIC_SOURCES')) != bool(os.environ.get('BRAIN_APP_METRIC_SOURCES_SHA256')):
+            raise ValueError('App Metrics require both an operator source path and its exact SHA-256')
         return AppApplication(root=root, host_config=app_host, authority=selected,
                               credentials=lambda: credentials(path),
                               operations_root=operations_root,
@@ -96,7 +98,10 @@ def create_application():
                               browser_proxy_prefix=browser_proxy_prefix,
                               publication_registry=publication_registry,
                               host_brain_id=host_brain_id,
-                              host_environment_id=host_environment_id)
+                              host_environment_id=host_environment_id,
+                              metric_sources=({'path': os.environ['BRAIN_APP_METRIC_SOURCES'],
+                                               'sha256': os.environ['BRAIN_APP_METRIC_SOURCES_SHA256']}
+                                              if os.environ.get('BRAIN_APP_METRIC_SOURCES') else None))
     log = os.environ.get('BRAIN_CONTEXT_USAGE_LOG')
     return ContextApplication(ContextEndpoint(root=root, host_config=host,
         credentials=lambda: credentials(path), max_concurrent=1,

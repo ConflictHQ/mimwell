@@ -34,9 +34,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import posixpath
 import re
 from pathlib import Path
+
+from knowledge_paths import contained_knowledge_path, knowledge_excluded
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "app" / "knowledge-pack.json"
@@ -110,24 +113,45 @@ def build_wikilink_index(paths: list[str]) -> dict[str, str]:
     return index
 
 
-def main() -> int:
-    knowledge = json.loads(CONFIG.read_text(encoding="utf-8"))["knowledge"]
+def corpus_markdown(root: Path, base: Path, recursive: bool):
+    for folder, directories, files in os.walk(base, followlinks=False):
+        directory = Path(folder)
+        for name in directories:
+            if recursive or name.lower().endswith(".md"):
+                contained_knowledge_path(root, (directory / name).relative_to(root).as_posix())
+        if not recursive:
+            directories.clear()
+        for name in files:
+            if name.lower().endswith(".md"):
+                full = contained_knowledge_path(root, (directory / name).relative_to(root).as_posix())
+                if name.endswith(".md"):
+                    yield full
+
+
+def contained_link_target_exists(root: Path, target: str) -> bool:
+    try:
+        return contained_knowledge_path(root, target).is_file()
+    except ValueError:
+        return False
+
+
+def write_pack(root: Path, out: Path, config: Path) -> dict:
+    """Build and write the well's knowledge pack in its canonical format."""
+    knowledge = json.loads(config.read_text(encoding="utf-8"))["knowledge"]
     sources = [(s["path"], s["recursive"]) for s in knowledge["sources"]]
-    skip_names = {n.lower() for n in knowledge["skipNames"]}
     json_docs = [(d["path"], d["title"]) for d in knowledge["jsonDocs"]]
 
     # ── Walk the sources: collect every indexable markdown + its text ──────────
     docs: dict[str, str] = {}  # rel path -> raw text
     revisions: dict[str, str] = {}  # rel path -> sha256 of the bytes
     for src, recursive in sources:
-        base = ROOT / src
+        base = contained_knowledge_path(root, src)
         if not base.is_dir():
             continue
-        walker = base.rglob("*.md") if recursive else base.glob("*.md")
-        for full in walker:
-            if not full.is_file() or full.name.lower() in skip_names:
+        for full in corpus_markdown(root, base, recursive):
+            rel = full.relative_to(root).as_posix()
+            if not full.is_file() or knowledge_excluded(rel, knowledge):
                 continue
-            rel = full.relative_to(ROOT).as_posix()
             docs[rel] = full.read_text(encoding="utf-8", errors="replace")
             revisions[rel] = hashlib.sha256(full.read_bytes()).hexdigest()
 
@@ -136,7 +160,7 @@ def main() -> int:
         title, summary = extract(text, posixpath.basename(rel))
         items.append({"path": rel, "title": title, "summary": summary, "revision": revisions[rel]})
     for path, title in json_docs:
-        if (ROOT / path).is_file():
+        if contained_knowledge_path(root, path).is_file():
             items.append({"path": path, "title": title,
                           "summary": "Versioned JSON data file — read directly for current values."})
     items.sort(key=lambda x: x["path"])
@@ -172,11 +196,10 @@ def main() -> int:
             # a target that escapes the repo root is always dangling: the portal can
             # never serve it, and resolving it against the local filesystem would make
             # the pack differ between a working clone and a clean CI checkout
-            elif target.startswith("../") or not (ROOT / target).is_file():  # exists-but-unindexed: ignore
+            elif not contained_link_target_exists(root, target):  # exists-but-unindexed: ignore
                 dangling.setdefault(href, set()).add(src)
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps({
+    pack = {
         "generated_for": "portal-chat-agent",
         "count": len(items),
         "items": items,
@@ -184,13 +207,21 @@ def main() -> int:
         "wikilinks": dict(sorted(wikilinks.items())),
         "dangling": [{"ref": ref, "sources": sorted(srcs)}
                      for ref, srcs in sorted(dangling.items())],
-    }, indent=1), encoding="utf-8")
-    print(f"Wrote {OUT} ({len(items)} entries, "
+    }
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(pack, indent=1), encoding="utf-8")
+    return pack
+
+
+def main() -> int:
+    pack = write_pack(ROOT, OUT, CONFIG)
+    backlinks, dangling = pack["backlinks"], pack["dangling"]
+    print(f"Wrote {OUT} ({pack['count']} entries, "
           f"{sum(len(v) for v in backlinks.values())} links, {len(dangling)} dangling)")
     if dangling:
         print("Dangling (to-write queue):")
-        for ref, srcs in sorted(dangling.items()):
-            print(f"  {ref} <- {', '.join(sorted(srcs))}")
+        for link in dangling:
+            print(f"  {link['ref']} <- {', '.join(link['sources'])}")
     return 0
 
 

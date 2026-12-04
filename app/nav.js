@@ -180,7 +180,7 @@
    * engagement eyebrow reads "<portal owner> for <brain>" (never "ACME for
    * ACME"); other kinds name the brain's owner. `tpl` is the selected
    * portal template, or null before it loads. */
-  var KIND_LABELS = { company: 'Company Brain', workspace: 'Topic Brain', person: 'Personal Brain' };
+  var KIND_LABELS = { company: 'Company Knowledge Well', workspace: 'Topic Knowledge Well', person: 'Personal Knowledge Well' };
   function heroCopy(cfg, tpl) {
     var c = cfg || {};
     var name = brainName(c), short = brainShortName(c), holder = brainOwnerName(c);
@@ -190,7 +190,7 @@
     var same = function (a, b) { return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase(); };
     var ownParty = [name, short, holder].some(function (s) { return same(s, runner); });
     var coBrand = runner && !ownParty ? runner : '';
-    var kind = KIND_LABELS[level] || (level.charAt(0).toUpperCase() + level.slice(1) + ' Brain');
+    var kind = KIND_LABELS[level] || (level.charAt(0).toUpperCase() + level.slice(1) + ' Knowledge Well');
     var front = (tpl && tpl.frontDoor) || {};
     var engagementTemplate = !tpl || tpl.id === 'engagement';
     var eyebrow, desc;

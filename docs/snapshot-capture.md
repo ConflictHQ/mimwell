@@ -1,6 +1,6 @@
 # Protected snapshot capture
 
-The selected maintenance source includes a capture operation for an adopted retained-content brain when a trusted host supplies a snapshot protection adapter bound to the exact registration. The ordinary command-line interface has no adapter and refuses adopted capture. Selecting this source does not by itself qualify a host or deployment.
+The selected maintenance source includes a capture operation for an adopted retained-content knowledge well when a trusted host supplies a snapshot protection adapter bound to the exact registration. The ordinary command-line interface has no adapter and refuses adopted capture. Selecting this source does not by itself qualify a host or deployment.
 
 ## Supported boundary
 

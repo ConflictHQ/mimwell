@@ -3,7 +3,7 @@
   "$id": "conflict:schema/github-mirror/v1",
   "title": "GitHub mirror (app/github.json)",
   "description": "Issues and pull requests of the configured repositories, written by scripts/github_sync.py (make github-sync) and projected by the `github` source adapter. Generated: never hand-edit. Records are sorted by number, repositories by name; no run timestamps, so an unchanged source rewrites identical bytes.",
-  "x-conflict": {
+  "x-mimwell": {
     "version": "1",
     "editable": false,
     "source": "app/github.json",
@@ -56,6 +56,10 @@
           "pulls"
         ]
       }
+    },
+    "content": {
+      "const": "full",
+      "description": "Present only when client.config.json github.content is \"full\": records then carry body and thread."
     },
     "repos": {
       "type": "array",
@@ -243,6 +247,12 @@
         },
         "projects": {
           "$ref": "#/$defs/boardStatus"
+        },
+        "body": {
+          "type": "string"
+        },
+        "thread": {
+          "$ref": "#/$defs/thread"
         }
       }
     },
@@ -323,6 +333,39 @@
         },
         "projects": {
           "$ref": "#/$defs/boardStatus"
+        },
+        "body": {
+          "type": "string"
+        },
+        "thread": {
+          "$ref": "#/$defs/thread"
+        },
+        "comments": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "thread": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "author",
+          "createdAt",
+          "body"
+        ],
+        "properties": {
+          "author": {
+            "$ref": "#/$defs/nullableString"
+          },
+          "createdAt": {
+            "$ref": "#/$defs/nullableString"
+          },
+          "body": {
+            "type": "string"
+          }
         }
       }
     }

@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/knowledge-operation-request/v19",
+  "title": "Commit and report bound ontology rebase request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "authority",
+    "operation",
+    "arguments"
+  ],
+  "properties": {
+    "format": {
+      "const": "knowledge-operation-request/v19"
+    },
+    "authority": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "operation": {
+      "enum": [
+        "ontology.rebase.status",
+        "ontology.rebase.apply"
+      ]
+    },
+    "arguments": {
+      "type": "object"
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.rebase.status"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "proposal"
+          ],
+          "properties": {
+            "proposal": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{16}$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.rebase.apply"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "proposal",
+            "expectedProposalSha256",
+            "expectedReportSha256",
+            "expectedTargetCommit",
+            "expectedBranchCommit",
+            "expectedPolicySha256"
+          ],
+          "oneOf": [
+            { "required": ["resolutions"] },
+            { "required": ["resolutionsWire"] }
+          ],
+          "properties": {
+            "proposal": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{16}$"
+            },
+            "expectedProposalSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "expectedReportSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "expectedTargetCommit": {
+              "type": "string",
+              "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+            },
+            "expectedBranchCommit": {
+              "type": "string",
+              "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+            },
+            "resolutions": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "ontology-rebase-resolution.schema.json"
+                }
+              ]
+            },
+            "resolutionsWire": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 262144,
+              "description": "Exact JSON document for a managed rebase, including any custom numeric literals."
+            },
+            "expectedPolicySha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

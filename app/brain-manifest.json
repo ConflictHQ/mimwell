@@ -1,11 +1,11 @@
 {
  "manifest": "brain-manifest/v1",
  "generator": "gen-manifest",
- "generated": "2026-11-14",
+ "generated": "2026-12-04",
  "identity": {
   "id": "mimwell",
   "name": "Mimwell",
-  "engagement": "Knowledge brain",
+  "engagement": "Knowledge well",
   "domain": "localhost"
  },
  "scope": {
@@ -25,6 +25,7 @@
   "contract_version": "1.0"
  },
  "engine": {
+  "runtime": "python",
   "brain_version": "1",
   "schema_present": true,
   "gates": 0,
@@ -72,7 +73,7 @@
    "artifact": "app/brain.json",
    "enabled": true,
    "present": true,
-   "lag_commits": 1
+   "lag_commits": 0
   },
   {
    "resolution": "indexed",
@@ -86,14 +87,14 @@
    "artifact": "app/knowledge-pack.json",
    "enabled": true,
    "present": true,
-   "lag_commits": 1
+   "lag_commits": 0
   },
   {
    "resolution": "relational",
    "artifact": "app/knowledge_graph.json",
    "enabled": true,
    "present": true,
-   "lag_commits": 2
+   "lag_commits": 0
   },
   {
    "resolution": "semantic",
@@ -107,7 +108,7 @@
    "artifact": "activity.json",
    "enabled": true,
    "present": true,
-   "lag_commits": 2
+   "lag_commits": 0
   }
  ],
  "substrate": {

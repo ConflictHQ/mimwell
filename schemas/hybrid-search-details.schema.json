@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/hybrid-search-details/v1",
+  "title": "Optional authorized hybrid pilot match details",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "recordId",
+    "matchedModes",
+    "source",
+    "excerpt",
+    "revision",
+    "ranking",
+    "chunk"
+  ],
+  "properties": {
+    "format": {
+      "const": "hybrid-search-details/v1"
+    },
+    "recordId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "matchedModes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "lexical",
+          "semantic",
+          "graph"
+        ]
+      }
+    },
+    "source": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "paths"
+          ],
+          "properties": {
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "excerpt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "locator",
+        "truncated"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "locator": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "recordId",
+            "field",
+            "start",
+            "end",
+            "unit"
+          ],
+          "properties": {
+            "recordId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "field": {
+              "enum": [
+                "text",
+                "title"
+              ]
+            },
+            "start": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unit": {
+              "const": "unicode-code-point"
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "snapshot",
+        "recordSha256"
+      ],
+      "properties": {
+        "snapshot": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recordSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "ranking": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "rankConstant",
+        "ranks",
+        "graphContribution",
+        "cosine",
+        "isEvidenceConfidence"
+      ],
+      "properties": {
+        "kind": {
+          "const": "reciprocal-rank-fusion"
+        },
+        "rankConstant": {
+          "const": 60
+        },
+        "ranks": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "lexical": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "semantic": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "graphContribution": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.008333333333333333
+        },
+        "cosine": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": -1.000001,
+          "maximum": 1.000001
+        },
+        "isEvidenceConfidence": {
+          "const": false
+        }
+      }
+    },
+    "chunk": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "locator",
+            "recordSha256"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^chunk:[0-9a-f]{64}$"
+            },
+            "locator": {
+              "$ref": "#/properties/excerpt/properties/locator"
+            },
+            "recordSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -10,11 +10,12 @@
 //
 // THE COMPATIBILITY PROPERTY THAT MATTERS MOST
 // --------------------------------------------
-// With NO `access` block in client.config.json the gate is DISABLED: every
-// predicate short-circuits on a boolean, every filter returns its input by
-// reference, and worker.js never enters an access branch. Same bytes, same
-// headers, no new failure modes. Everything below is dead weight until an
-// engagement opts in.
+// With an explicit `"access": {"open": true}` in client.config.json (#637) the
+// gate is DISABLED: every predicate short-circuits on a boolean, every filter
+// returns its input by reference, and worker.js never enters an access branch.
+// Same bytes, same headers, no new failure modes. With NO `access` block (or
+// null) the well is CLOSED, not open: see FAIL CLOSED. Everything below is dead
+// weight for a well that declares itself open.
 //
 // FAIL CLOSED
 // -----------
@@ -35,6 +36,9 @@
 //     ],
 //     "restricted_tools": ["search_graph"]         // tools withheld from non-owners
 //   }
+//
+//   "access": {"open": true}   // explicit open declaration (#637), nothing else beside it
+//   No access block, or null, is NOT open: it is lockdown, like a malformed block.
 //
 //   aliases: admins -> owners | owner_only, privateDocs -> restricted
 //            owner_only_tools -> restricted_tools
@@ -111,6 +115,19 @@ export function normalizePath(raw, keepQuery = false) {
 }
 
 const isPathString = (v) => typeof v === "string" && v.length > 0;
+
+// Vault objects (#775) are ciphertext. No read tool returns one, whoever asks and whether or
+// not access.restricted covers vault/**: a path under vault/ or ending .vault.json, or a
+// record of kind "vault" (or sourced from such a path). scripts/brain_mcp.py applies the same rule.
+export function isVaultPath(path) {
+  const p = String(path == null ? "" : path).normalize("NFKC").toLowerCase().replace(/\\/g, "/").replace(/^\/+/, "");
+  return p.startsWith("vault/") || p.endsWith(".vault.json");
+}
+export function isVaultNode(n) {
+  if (!n || typeof n !== "object") return false;
+  const kind = String(n.kind == null ? "" : n.kind).normalize("NFKC").toLowerCase();
+  return kind === "vault" || nodePaths(n).some(isVaultPath);
+}
 
 // Every document path a graph node carries, whatever shape it uses: `source` as
 // a string, an object with `.path`, or a list of either; `data.path` (the brain's
@@ -302,15 +319,42 @@ function stringList(value, problems, where) {
   return out;
 }
 
+// The four marking levels, least to most restrictive (scripts/markings.py MARKINGS).
+const CLEARANCE_LEVELS = ["public", "internal", "confidential", "client-restricted"];
+
+// `access.clearance` (#636): { level: [reader, ...] } over the four levels. Any
+// complaint goes into `problems`, which locks the gate down like any other.
+function parseClearance(raw, problems) {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    problems.push("access.clearance must be an object");
+    return {};
+  }
+  const out = {};
+  for (const [level, readers] of Object.entries(raw)) {
+    if (level.startsWith("$")) continue;
+    if (!CLEARANCE_LEVELS.includes(level)) {
+      problems.push(`access.clearance: unknown level ${level}`);
+      continue;
+    }
+    out[level] = stringList(readers, problems, `access.clearance.${level}`);
+  }
+  return out;
+}
+
+const MISSING_ACCESS = "no access block: a well is closed by default; declare "
+  + '`"access": {"open": true}` to publish it openly, or declare `access.owners` to restrict it';
+
 // Parse + validate. Any complaint at all puts the caller in lockdown; this
 // function never "does its best" with a security config.
 function parseAccess(raw) {
   const problems = [];
   if (raw === undefined || raw === null) {
-    return { present: false, problems, owners: [], rules: [], tools: [] };
+    // Closed by default (#637): a well must say it is open or name its owners.
+    return { present: true, problems: [MISSING_ACCESS], owners: [], rules: [], tools: [], clearance: {} };
   }
   if (typeof raw !== "object" || Array.isArray(raw)) {
-    return { present: true, problems: ["access must be an object"], owners: [], rules: [], tools: [] };
+    return { present: true, problems: ["access must be an object"], owners: [], rules: [], tools: [], clearance: {} };
   }
 
   // Unknown keys are ambiguous: they may be a restriction this engine version
@@ -323,9 +367,19 @@ function parseAccess(raw) {
     "privateDocs",
     "restricted_tools",
     "owner_only_tools",
+    "open",
+    "clearance",
   ]);
   for (const k of Object.keys(raw)) {
     if (!k.startsWith("$") && !KNOWN.has(k)) problems.push(`unknown access key: ${k}`);
+  }
+  // Explicit open declaration (#637): `{"open": true}` alone. Anything else
+  // under `open`, or `open` beside other rules, is ambiguous -> lockdown.
+  if (Object.hasOwn(raw, "open")) {
+    const others = Object.keys(raw).filter((k) => !k.startsWith("$") && k !== "open");
+    if (raw.open !== true) problems.push("access.open must be true");
+    else if (others.length) problems.push("access.open cannot be combined with other access keys");
+    else return { present: false, open: true, problems, owners: [], rules: [], tools: [], clearance: {} };
   }
 
   const owners = [
@@ -383,7 +437,9 @@ function parseAccess(raw) {
     ...stringList(raw.owner_only_tools, problems, "access.owner_only_tools"),
   ];
 
-  return { present: true, problems, owners, rules, tools };
+  const clearance = parseClearance(raw.clearance, problems);
+
+  return { present: true, problems, owners, rules, tools, clearance };
 }
 
 // The disabled gate: every method is a constant. Nothing allocates, nothing
@@ -469,14 +525,20 @@ function readerManifest(manifest, graph, schema, allow, mentionsRestricted = () 
 function openGate(present, problems) {
   const yes = () => true;
   const same = (x) => x;
-  const stripAccess = present
-    ? (cfg) => {
-        if (!cfg || typeof cfg !== "object") return cfg;
-        const out = { ...cfg };
-        delete out.access;
-        return out;
-      }
-    : same;
+  const stripAccess = (cfg) => {
+    if (!cfg || typeof cfg !== "object") return cfg;
+    const scoped = cfg.brain && typeof cfg.brain === "object"
+      && Object.hasOwn(cfg.brain, "collectionAuthority");
+    if (!present && !scoped) return cfg;
+    const out = { ...cfg };
+    delete out.access;
+    if (scoped) {
+      out.brain = { ...out.brain };
+      delete out.brain.collectionAuthority;
+      delete out.brain.stores;
+    }
+    return out;
+  };
   return Object.freeze({
     present,
     enabled: false,
@@ -530,7 +592,8 @@ export function makeAccess(accessCfg, register, verifiedHostIdentity = null) {
       hostPrincipals.push(...verifiedHostIdentity.principals);
     }
   }
-  const specs = [...parsed.owners, ...parsed.rules.flatMap((rule) => rule.owners)];
+  const specs = [...parsed.owners, ...parsed.rules.flatMap((rule) => rule.owners),
+    ...Object.values(parsed.clearance).flat()];
   if (specs.some((spec) => typeof spec === "string" && spec.includes(":")
       && !isPrincipalSpec(spec) && !TYPED_PRINCIPAL.test(spec))) {
     parsed.problems.push("access policy contains an unknown or malformed typed principal");
@@ -543,12 +606,25 @@ export function makeAccess(accessCfg, register, verifiedHostIdentity = null) {
   // unambiguously puts a gate that relies on it in LOCKDOWN.
   const principals = register === undefined ? null : makePrincipals(register);
   const usesPrincipals = parsed.present && !parsed.problems.length &&
-    [...parsed.owners, ...parsed.rules.flatMap((r) => r.owners)].some(isPrincipalSpec);
+    specs.some(isPrincipalSpec);
   if (usesPrincipals && principals && principals.problems.length) {
     parsed.problems.push(...principals.problems.map((p) => `person register: ${p}`));
   }
+  // #636: the highest marking level `access.clearance` grants a reader, `public`
+  // when none. A lockdown or open gate grants nothing. Readers match as owners do.
+  const clearanceFor = (email) => {
+    const e = String(email || "").trim().toLowerCase();
+    if (parsed.problems.length || (!e && !hostPrincipals.length)) return CLEARANCE_LEVELS[0];
+    let best = CLEARANCE_LEVELS[0];
+    for (const level of CLEARANCE_LEVELS.slice(1)) {
+      if ((parsed.clearance[level] || []).some((spec) => identityMatches(spec, e, principals, hostPrincipals))) best = level;
+    }
+    return best;
+  };
   const bound = (gate) => Object.freeze({
     ...gate,
+    clearanceFor,
+    hostPrincipals: Object.freeze([...hostPrincipals]),
     needsRegister: usesPrincipals && !principals,
     principalOf: (email) => {
       const e = String(email || "").trim().toLowerCase();
@@ -980,6 +1056,11 @@ export function makeAccess(accessCfg, register, verifiedHostIdentity = null) {
     if (!cfg || typeof cfg !== "object") return cfg;
     const out = { ...cfg };
     delete out.access;
+    if (out.brain && typeof out.brain === "object" && Object.hasOwn(out.brain, "collectionAuthority")) {
+      out.brain = { ...out.brain };
+      delete out.brain.collectionAuthority;
+      delete out.brain.stores;
+    }
     if (Array.isArray(out.pages)) out.pages = filterPages(out.pages, email);
     const experience = out.portal?.experience;
     if (experience && Object.hasOwn(experience, "recordViews")) {
@@ -1036,6 +1117,213 @@ export function makeAccess(accessCfg, register, verifiedHostIdentity = null) {
     pageAllowed,
     filterConfig,
   });
+}
+
+// CAPABILITY-NAMED DENIALS (#673, #604)
+// -------------------------------------
+// JS twin of scripts/capabilities.py TOOL_CAPABILITY, check() and audit_entry()
+// for the one decision the Worker makes: a read tool the access block withholds.
+// The gate has already decided; this only names the capability the call needed
+// and builds the audit entry in the shape capabilities.audit_entry() gives. Only
+// an exact tool name from the table reports a capability, so a misspelt or
+// differently cased name names none and is not logged.
+export const TOOL_CAPABILITY = Object.freeze({
+  search_graph: "search", search_knowledge: "search", search_records: "search",
+  query_objects: "search", run_metric: "search",
+  read_doc: "read", read_record: "read", list_definitions: "read", resolve_metric: "read",
+  read_correction_basis: "read", task_context: "read",
+  propose_change: "propose", run_action: "run-actions",
+  code_context: "read", navigate: "read",
+  update_record: "edit", add_record: "edit", set_status: "edit",
+});
+
+// The principal behind a request: the Access email is a person. With no email, a
+// verified host identity (typed ids the host vouched for) is an agent or an app by
+// its own prefix, carrying its team ids; anything else is a person with no id.
+export function workerPrincipal(email, gate) {
+  const typed = (gate && gate.hostPrincipals) || [];
+  const teams = typed.filter((id) => id.startsWith("team:"));
+  const own = email ? null : typed.find((id) => id.startsWith("agent:") || id.startsWith("app:"));
+  if (!own) return { id: email || "", kind: "person", teams };
+  return { id: own, kind: own.slice(0, own.indexOf(":")), teams };
+}
+
+// isoformat() as Python writes it for a UTC time: no fraction when zero.
+function isoUtc(now) {
+  const ms = now.getUTCMilliseconds();
+  const base = now.toISOString().slice(0, 19);
+  return `${base}${ms ? "." + String(ms).padStart(3, "0") + "000" : ""}+00:00`;
+}
+
+// Whether the principal holds a capability, as capabilities_of() decides it for a
+// well with no grants: viewer (read, search) for anyone the gate lets in, every
+// capability for an owner, an agent capped at read, search and propose, an app
+// with nothing (it has no installing person here), a locked-down well nothing.
+function holds(capability, principal, gate) {
+  if (!gate || gate.lockdown || principal.kind === "app") return false;
+  const owner = typeof gate.isOwner === "function" && gate.isOwner(principal.kind === "person" ? principal.id : "");
+  if (principal.kind === "agent") return ["read", "search", ...(owner ? ["propose"] : [])].includes(capability);
+  return owner || ["read", "search"].includes(capability);
+}
+
+// MODEL SENDS (#597)
+// ------------------
+// JS twin of scripts/model_clearance.py decide() and the entry audit() writes: a
+// model has a clearance ceiling, text marked above it is refused, and every send
+// leaves one audit entry in the capabilities.audit_entry() shape (tests/
+// test_worker_model_clearance.py runs both on one matrix). Fail closed: a model
+// that is not configured, or a marking that is not one of the four levels (the
+// most restrictive), is refused.
+export const MODEL_SEND_CAPABILITY = "export";
+
+export function modelSendDecision(models, modelId, marking) {
+  const level = CLEARANCE_LEVELS.includes(marking) ? marking : CLEARANCE_LEVELS[CLEARANCE_LEVELS.length - 1];
+  const spec = models !== null && typeof models === "object" && Object.hasOwn(models, modelId) ? models[modelId] : null;
+  if (!spec) return { capability: MODEL_SEND_CAPABILITY, allowed: false, reason: "model-not-configured", ceiling: null, marking: level };
+  const ceiling = spec.clearance;
+  const ok = CLEARANCE_LEVELS.indexOf(level) <= CLEARANCE_LEVELS.indexOf(ceiling);
+  return {
+    capability: MODEL_SEND_CAPABILITY, allowed: ok, ceiling, marking: level,
+    reason: ok ? "within-ceiling" : `marking ${level} is above the ${ceiling} ceiling`,
+  };
+}
+
+// The audit entry for one send decision, keys sorted as the engine prints them. Never carries the text.
+export function modelSendEntry(decision, modelId, step, principal, now, chars) {
+  const entry = {
+    allowed: Boolean(decision.allowed), at: isoUtc(now), capability: decision.capability, ceiling: decision.ceiling,
+    chars, event: "model-send", marking: decision.marking, model: modelId, principal: principal.id,
+    reason: decision.reason, step,
+  };
+  return entry;
+}
+
+export function accessDenial(tool, email, gate, now = new Date()) {
+  if (typeof tool !== "string" || !Object.hasOwn(TOOL_CAPABILITY, tool)) return null;
+  const capability = TOOL_CAPABILITY[tool];
+  const principal = workerPrincipal(email, gate);
+  return {
+    capability,
+    entry: {
+      allowed: false, at: isoUtc(now), capability, principal: principal.id,
+      reason: holds(capability, principal, gate) ? `${capability}: tool ${tool} is restricted by the access block`
+        : `${capability} is not held`,
+      tool,
+    },
+  };
+}
+
+// --- Markings (#588) -----------------------------------------------------------
+// The same redaction scripts/markings.py and scripts/marking_release.py apply, so a
+// record reads the same through the Worker's read tools as through the MCP server
+// (tests/test_worker_marking_parity.py runs both on one matrix). Fail closed: a
+// marking that is not one of the four levels is client-restricted, and a reader
+// whose level is not known is public.
+const has = (o, k) => o !== null && typeof o === "object" && Object.hasOwn(o, k);
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const markRank = (level, fallback) => {
+  const i = typeof level === "string" ? CLEARANCE_LEVELS.indexOf(level) : -1;
+  return i >= 0 ? i : CLEARANCE_LEVELS.indexOf(fallback);
+};
+const MOST = CLEARANCE_LEVELS[CLEARANCE_LEVELS.length - 1];
+const LEAST = CLEARANCE_LEVELS[0];
+const strictRank = (level) => markRank(level, MOST);
+const foldKind = (kind) => String(kind).toLowerCase().replaceAll("-", "");
+const ID_KEYS = ["id", "kind"];
+
+function schemaNodeKinds(kind) {
+  if (!isObject(kind)) return [];
+  const list = Array.isArray(kind.node) ? kind.node : [kind.node];
+  const names = list.filter((n) => typeof n === "string" && n);
+  if (names.length) return names;
+  return typeof kind.id === "string" && kind.id ? [kind.id] : [];
+}
+
+function combineDecls(a, b) {
+  const props = [a, b].flatMap((d) => (Array.isArray(d.props) ? d.props : []));
+  const defaults = [a, b].map((d) => d.default).filter((d) => d !== null);
+  const dflt = defaults.length ? defaults.reduce((x, y) => (strictRank(y) > strictRank(x) ? y : x)) : null;
+  const bad = (m) => m !== null && m !== undefined && !isObject(m);
+  if (bad(a.marks) || bad(b.marks)) return { props, marks: bad(a.marks) ? a.marks : b.marks, default: dflt };
+  if (!a.marks && !b.marks) return { props, marks: null, default: dflt };
+  const marks = { ...(a.marks || {}) };
+  for (const [name, level] of Object.entries(b.marks || {})) {
+    if (!has(marks, name) || strictRank(level) > strictRank(marks[name])) marks[name] = level;
+  }
+  return { props, marks, default: dflt };
+}
+
+// Folded node kind -> {props, marks, default} for the kinds of `schema` that declare any.
+export function markingDeclarations(schema) {
+  const out = new Map();
+  const kinds = isObject(schema) && Array.isArray(schema.kinds) ? schema.kinds : [];
+  for (const kind of kinds) {
+    if (!isObject(kind)) continue;
+    const props = kind.properties ?? null;
+    const marks = kind.markings ?? null;
+    const dflt = has(kind, "marking") ? (CLEARANCE_LEVELS.includes(kind.marking) ? kind.marking : MOST) : null;
+    const emptyProps = props === null || (Array.isArray(props) && !props.length);
+    const emptyMarks = marks === null || (isObject(marks) && !Object.keys(marks).length);
+    if (emptyProps && emptyMarks && dflt === null) continue;
+    for (const nodeKind of schemaNodeKinds(kind)) {
+      const key = foldKind(nodeKind);
+      const next = { props: props ?? [], marks, default: dflt };
+      out.set(key, out.has(key) ? combineDecls(out.get(key), next) : next);
+    }
+  }
+  return out;
+}
+
+const withoutKeys = (record, hidden) => Object.fromEntries(Object.entries(record).filter(([k]) => !hidden.has(k)));
+
+function redactRecord(record, decl, level) {
+  if (!isObject(record)) return {};
+  if (decl.marks !== null && decl.marks !== undefined && !isObject(decl.marks)) return {};
+  const reader = markRank(level, LEAST);
+  const hidden = new Set();
+  const props = Array.isArray(decl.props) ? decl.props : [];
+  for (const prop of props) {
+    if (!isObject(prop) || typeof prop.name !== "string") continue;
+    if (has(prop, "marking") && strictRank(prop.marking) > reader) hidden.add(prop.name);
+  }
+  for (const [name, mark] of Object.entries(decl.marks || {})) if (strictRank(mark) > reader) hidden.add(name);
+  if (decl.default !== null && decl.default !== undefined && strictRank(decl.default) > reader) {
+    const own = new Set(props.filter((p) => isObject(p) && typeof p.name === "string" && has(p, "marking")).map((p) => p.name));
+    for (const name of Object.keys(decl.marks || {})) own.add(name);
+    for (const key of Object.keys(record)) if (!own.has(key) && !["id", "kind", "marking"].includes(key)) hidden.add(key);
+  }
+  return withoutKeys(record, hidden);
+}
+
+function cutNode(node, decls, level) {
+  const ids = Object.fromEntries(ID_KEYS.filter((k) => has(node, k)).map((k) => [k, node[k]]));
+  if (has(node, "marking") && strictRank(node.marking) > markRank(level, LEAST)) return ids;
+  const decl = typeof node.kind === "string" ? decls.get(foldKind(node.kind)) : undefined;
+  if (!decl) return node;
+  return { ...redactRecord(node, decl, level), ...ids };
+}
+
+// The audit entry for a record `cut` lost properties of, or null (marking_release.redaction_entry).
+export function redactionEntry(node, cut, level, { surface, principal, now }) {
+  const withheld = Object.keys(node).filter((k) => !has(cut, k)).sort();
+  if (!withheld.length) return null;
+  return {
+    allowed: true, at: isoUtc(now), capability: "read", clearance: level, event: "redaction", principal: principal.id,
+    reason: `redacted:${level}`, record: has(node, "id") ? node.id : null, surface, withheld,
+  };
+}
+
+// `node` cut to `level` by its record marking and its kind's declarations (the very
+// object when nothing applies). `audit` is {surface, principal, now, emit}: a record that
+// lost properties passes one entry to emit.
+export function redactNode(node, decls, level, audit = null) {
+  if (!isObject(node)) return node;
+  const cut = cutNode(node, decls, level);
+  if (audit && cut !== node) {
+    const entry = redactionEntry(node, cut, level, audit);
+    if (entry) audit.emit(entry);
+  }
+  return cut;
 }
 
 export default makeAccess;

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "$id": "conflict:schema/brain-app-capabilities/v1",
+  "required": [
+    "format",
+    "metricVersions"
+  ],
+  "properties": {
+    "format": {
+      "const": "brain-app-capabilities/v1"
+    },
+    "metricVersions": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 1,
+      "items": {
+        "const": "v1"
+      }
+    }
+  }
+}

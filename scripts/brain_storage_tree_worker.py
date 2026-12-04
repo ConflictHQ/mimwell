@@ -69,8 +69,40 @@ def _fingerprint(value):
     return hashlib.sha256(raw).hexdigest()
 
 
+def _collection_namespace(raw):
+    def pairs(items):
+        value = {}
+        for key, item in items:
+            if key in value:
+                raise ValueError("duplicate graph key")
+            value[key] = item
+        return value
+    def number(value):
+        result = float(value)
+        if not math.isfinite(result):
+            raise ValueError("nonfinite graph number")
+        return result
+    try:
+        graph = json.loads(raw, object_pairs_hook=pairs, parse_float=number,
+            parse_constant=lambda _value: (_ for _ in ()).throw(ValueError("nonfinite graph")))
+        nodes = graph.get("nodes") if isinstance(graph, dict) else None
+        if not isinstance(nodes, list) or len(nodes) > 10000:
+            raise ValueError("invalid bounded graph")
+        seen = set()
+        for node in nodes:
+            if (not isinstance(node, dict) or not isinstance(node.get("id"), str)
+                    or not node["id"] or len(node["id"].encode("utf-8")) > 4096
+                    or not isinstance(node.get("kind"), str) or node["id"] in seen
+                    or node["id"].startswith(("studio.app:", "studio.component:"))
+                    or node["kind"] in ("App", "Component", "studio.app", "studio.component")):
+                raise ValueError("reserved or invalid graph identity")
+            seen.add(node["id"])
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        raise InventoryError("Legacy graph conflicts with the selected Studio collection namespace") from None
+
+
 def stable_tree(path, *, max_files, max_total, limits, deadline, only_files=None, header_only=False,
-                private_exclusions=None):
+                private_exclusions=None, collection_namespace=False):
     """Count and hash one stable tree using no-follow, descriptor-relative IO."""
     if (type(max_files) is not int or max_files < 1 or type(max_total) is not int or max_total < 0
             or not isinstance(limits, dict)
@@ -84,6 +116,10 @@ def stable_tree(path, *, max_files, max_total, limits, deadline, only_files=None
             or len(set(only_files)) != len(only_files)):
         raise InventoryError("Registered storage inventory bounds are invalid")
     if type(header_only) is not bool or header_only and only_files is None:
+        raise InventoryError("Registered storage inventory bounds are invalid")
+    if (type(collection_namespace) is not bool or collection_namespace and (
+            only_files != ["brain.json"] or header_only or private_exclusions is not None
+            or max_files != 1 or max_total > 16 * 1024 * 1024)):
         raise InventoryError("Registered storage inventory bounds are invalid")
     if private_exclusions is not None and (
             not isinstance(private_exclusions, list) or len(private_exclusions) > 128
@@ -155,6 +191,10 @@ def stable_tree(path, *, max_files, max_total, limits, deadline, only_files=None
             with os.scandir(directory_fd) as iterator:
                 names = []
                 for entry in iterator:
+                    if collection_namespace:
+                        check_time()
+                        if entry.name not in only_files:
+                            continue
                     entries += 1
                     if entries > max_files:
                         raise InventoryError("Registered storage inventory exceeds its bound")
@@ -223,7 +263,7 @@ def stable_tree(path, *, max_files, max_total, limits, deadline, only_files=None
                 digest = hashlib.sha256()
                 size = 0
                 prefix = b""
-                host_bytes = bytearray() if host_configuration else None
+                host_bytes = bytearray() if host_configuration or collection_namespace else None
                 while True:
                     check_time()
                     if header_only and size == read_limit:
@@ -247,7 +287,9 @@ def stable_tree(path, *, max_files, max_total, limits, deadline, only_files=None
                     raise InventoryError("A registered storage file changed while measuring")
                 if header_only and (prefix == b"SQLite format 3\x00" or prefix.lstrip().startswith(b"{")):
                     raise InventoryError("Native sidecar contains standalone authority content")
-                if host_bytes is not None:
+                if collection_namespace:
+                    _collection_namespace(host_bytes)
+                elif host_bytes is not None:
                     try:
                         validate_host_registration(json.loads(host_bytes))
                     except (ValueError, UnicodeError, TypeError, RecursionError):
@@ -272,6 +314,10 @@ def stable_tree(path, *, max_files, max_total, limits, deadline, only_files=None
             with os.scandir(directory_fd) as iterator:
                 after_names = []
                 for entry in iterator:
+                    if collection_namespace:
+                        check_time()
+                        if entry.name not in only_files:
+                            continue
                     if len(after_names) >= len(names):
                         raise InventoryError("A registered storage directory changed while measuring")
                     after_names.append(entry.name)
@@ -316,6 +362,7 @@ def _request():
             or set(request) not in ({"path", "maxFiles", "maxTotal", "limits", "deadline"},
                                    {"path", "maxFiles", "maxTotal", "limits", "deadline", "onlyFiles"},
                                    {"path", "maxFiles", "maxTotal", "limits", "deadline", "onlyFiles", "headerOnly"},
+                                   {"path", "maxFiles", "maxTotal", "limits", "deadline", "onlyFiles", "collectionNamespace"},
                                    {"path", "maxFiles", "maxTotal", "limits", "deadline", "privateExclusions"})
             or not isinstance(request["path"], str)):
         raise InventoryError("Storage inventory request is invalid")
@@ -333,7 +380,8 @@ def main(*, _owner_deadline=None):
                              max_total=request["maxTotal"], limits=request["limits"],
                              deadline=request["deadline"], only_files=request.get("onlyFiles"),
                              header_only=request.get("headerOnly", False),
-                             private_exclusions=request.get("privateExclusions"))
+                             private_exclusions=request.get("privateExclusions"),
+                             collection_namespace=request.get("collectionNamespace", False))
         status = 0
     except InventoryError as exc:
         result = {"ok": False, "error": str(exc), "used": dict(_LAST_USED),

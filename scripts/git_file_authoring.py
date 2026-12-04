@@ -236,6 +236,13 @@ def _load_pins(root: Path, entry: dict) -> dict:
                             else "conflict:schema/binary-asset/v1")
         if schema.get("$id") != expected_profile:
             raise StoreError("Selected file content policy is invalid")
+    if writer == "json-commit" and "collectionAuthority" in (config.get("brain") or {}):
+        from collection_authority import refuse_legacy_declaration
+        try:
+            declaration = decode(_stable_bytes(root / "brain-schema.json", 2 * 1024 * 1024))
+            refuse_legacy_declaration(config, declaration, path)
+        except (OSError, ValueError, TypeError) as exc:
+            raise StoreError("Legacy file publication conflicts with selected native collections") from exc
     # Any declared structured brain authority owns its collections through its
     # native writer. The legacy files-cell writer must not shadow it.
     repo = _safe_repo(root, entry["repository"])
@@ -342,6 +349,16 @@ def _document(pin: dict, raw: bytes) -> dict:
     errors = list(Draft202012Validator(pin["schema"]).iter_errors(value))
     if errors:
         raise StoreError("Selected file does not match its declared schema")
+    if "collectionAuthority" in (pin["config"].get("brain") or {}):
+        from collection_authority import refuse_legacy_records
+        try:
+            # Inspect actual validated root collections, including arrays whose
+            # schema uses local $ref/allOf; metadata/prose strings stay opaque.
+            for rows in value.values():
+                if isinstance(rows, list):
+                    refuse_legacy_records(pin["config"], rows)
+        except (ValueError, TypeError) as exc:
+            raise StoreError("Legacy file publication conflicts with selected native collections") from exc
     return value
 
 

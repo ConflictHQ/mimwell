@@ -6,7 +6,7 @@ Check `edition.json` for the exact files and source revision in this edition. In
 
 A native contract selects one record/journal authority and at most one blob-role store. Deployment configuration maps declared store IDs to environment or secret references. Record metadata, immutable binary bytes, external source folders, projections and backups keep their declared owners and destinations. An absent or ambiguous route must fail; another configured connection is not a fallback writer.
 
-One filesystem blob store can use multiple relative subfolders. Multiple selected document folders retain path-based identity. Separate host-registered database aliases remain independent authorities: a request selects one alias and does not fan out, shard a canonical brain or form a transaction across databases. Changing a deployment connection never performs an implicit migration.
+One filesystem blob store can use multiple relative subfolders. Multiple selected document folders retain path-based identity. Separate host-registered database aliases remain independent authorities: a request selects one alias and does not fan out, shard a canonical knowledge well or form a transaction across databases. Changing a deployment connection never performs an implicit migration.
 
 ## Local connector exports
 
@@ -36,7 +36,7 @@ App attachments bind exact immutable locators, sizes, digests and media types. P
 
 The selected local owner operation can preview and apply an exact reviewed App bundle to an adopted local SQLite brain. It is bound to the reviewed source commit and bundle digest and leaves the installed App disabled as a draft. It does not enroll the App, activate serving, grant user access, or expose install methods through Studio Apps JSON-RPC or bearer tokens. Separate owner-controlled enrollment and credentials remain required before serving.
 
-Per-bundle and per-App byte limits are not a total brain quota. The opt-in admission service covers selected local writer routes and reports bounded logical inventory; `aggregateCapacity.available` remains false. This is not a physical disk, filesystem, WAL or memory limit.
+Per-bundle and per-App byte limits are not a total knowledge well quota. The opt-in admission service covers selected local writer routes and reports bounded logical inventory; `aggregateCapacity.available` remains false. This is not a physical disk, filesystem, WAL or memory limit.
 
 Protected attachment chunks and stored bytes are supported only through the selected per-record provider route after current host and policy checks. The provider seals bytes before durable storage and binds the envelope to attachment context. This does not protect native record bodies, history or metadata. Unsupported profiles and routes refuse instead of falling back to plaintext.
 

@@ -18,6 +18,7 @@ from time import monotonic
 
 from context_bundle import encode, validate_request
 from context_search import validate_search
+import revision_stamp
 from context_host import GraphValidationCache, MAX_INPUT_BYTES, decode, load_live, load_snapshot
 from knowledge_policy import local_path, timestamp, validate as validate_schema
 
@@ -157,6 +158,10 @@ class ContextEndpoint:
             if any(request["budget"][key] > limit for key, limit in self._budget.items()):
                 raise _Refusal(413)
 
+    def _prepare_authenticated(self, operation, request, authorization, actor, now):
+        """Default preparation remains lexical; explicit hosts may bind a release guard."""
+        return self._prepare(operation, request, actor, now)
+
     def _prepare(self, operation, request, actor, now):
         """Load fresh host inputs; the returned call answers the request from them."""
         snapshot = self._load(actor, now)
@@ -183,7 +188,8 @@ class ContextEndpoint:
             # successful, already-computed answer into a refusal.
             pass
 
-    def _serve(self, read_body, authorization, operation):
+    def _serve(self, read_body, authorization, operation, report=None):
+        """`report(revision)` is told the brain revision the answer was read from (#672)."""
         if operation not in self.operations:
             return 404, b""
         if not self._admission.acquire(blocking=False):
@@ -205,7 +211,7 @@ class ContextEndpoint:
             current_actor, now = self._authenticate(authorization)
             if current_actor != actor:
                 raise _Refusal(401)
-            answer = self._prepare(operation, request, actor, now)
+            answer = self._prepare_authenticated(operation, request, authorization, actor, now)
             started = monotonic()
             try:
                 result = answer()
@@ -214,8 +220,19 @@ class ContextEndpoint:
                 raise _Refusal(400) from None
             if len(response) > self._output_limit:
                 raise _Refusal(413)
+            # Recheck once more after the answer exists: a credential that expired, was
+            # revoked or was remapped while the answer was built must not release it.
+            released_actor, _ = self._authenticate(authorization)
+            if released_actor != actor:
+                raise _Refusal(401)
             self._log_usage(operation, result, snapshot=getattr(answer, "snapshot", None),
                             elapsed=monotonic() - started, now=now)
+            release = getattr(answer, "release", None)
+            if release is not None:
+                release()
+            snapshot = getattr(answer, "snapshot", None)
+            if report is not None and snapshot is not None:
+                report(snapshot.revisions["brain"])
             return 200, response
         except _Refusal as exc:
             return exc.status, b""
@@ -288,9 +305,17 @@ class ContextApplication:
                 remaining -= len(chunk)
             return b"".join(chunks)
 
-        return self.endpoint._serve(read_body, environ.get("HTTP_AUTHORIZATION"), operation)
+        def report(revision):
+            environ[revision_stamp.REVISION_ENVIRON] = revision
+
+        return self.endpoint._serve(read_body, environ.get("HTTP_AUTHORIZATION"), operation, report)
 
     def __call__(self, environ, start_response):
+        # Every answer carries the brain revision it was read from; a minimum-revision request
+        # is refused when the well cannot show it reached it (#672).
+        return revision_stamp.RevisionStamped(self._respond, lambda environ: None)(environ, start_response)
+
+    def _respond(self, environ, start_response):
         try:
             status, body = self._handle(environ)
         except Exception:

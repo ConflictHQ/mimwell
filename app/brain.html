@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Brain</title>
+  <title>Well</title>
   <style>
     :root {
       /* ── Branding seam: defaults below are overwritten at runtime from
@@ -176,14 +176,14 @@
 <body>
 
 <header>
-  <a href="/" class="wordmark" style="text-decoration:none" aria-label="Portal home"><span id="brand-label">Portal</span> <span class="sep">/</span> <span id="header-label">Brain</span></a>
+  <a href="/" class="wordmark" style="text-decoration:none" aria-label="Portal home"><span id="brand-label">Portal</span> <span class="sep">/</span> <span id="header-label">Well</span></a>
   <div class="stats" id="header-stats">—</div>
   <nav class="topnav" id="topnav"></nav>
 </header>
 
 <div class="toolbar" id="toolbar" style="display:none">
   <div class="toolbar-row">
-    <input id="search" type="text" placeholder="search the brain — id, title, text…" autocomplete="off" spellcheck="false">
+    <input id="search" type="text" placeholder="search the well — id, title, text…" autocomplete="off" spellcheck="false">
     <span class="count" id="count"></span>
   </div>
   <div class="chips" id="chips"></div>
@@ -193,7 +193,7 @@
   <div class="statebox">
     <div class="spinner"></div>
     <div class="st-title">Loading</div>
-    <div>Fetching the brain…</div>
+    <div>Fetching the well…</div>
   </div>
 </div>
 
@@ -228,9 +228,9 @@ var brandReady = fetch('/client.config.json', { cache: 'no-cache' })
     setVar('--kb-font-body',    fonts.body);
     setVar('--kb-font-mono',    fonts.mono);
 
-    var label = b.headerLabel || KBNav.brainShortName(cfg);
+    var label = KBNav.brainShortName(cfg) || b.headerLabel;
     if (label) document.getElementById('brand-label').textContent = label;
-    document.title = (label ? label + ' — ' : '') + 'Brain';
+    document.title = (label ? label + ' — ' : '') + 'Well';
 
     // Grouped portal top-nav (shared module) — marks /app/brain.html active.
     if (window.KBNav) KBNav.topnav(document.getElementById('topnav'), cfg.pages || []);
@@ -469,7 +469,7 @@ var brandReady = fetch('/client.config.json', { cache: 'no-cache' })
         toolbarEl.style.display = 'none';
         listEl.innerHTML = '<div class="statebox">' +
           '<div class="st-title">No nodes yet</div>' +
-          'The brain is empty. Author the source artifacts (decisions, sessions, specs, ' +
+          'The knowledge well is empty. Author the source artifacts (decisions, sessions, specs, ' +
           'the knowledge graph, …) then recompile with <code>make brain</code> to populate ' +
           '<code>app/brain.json</code>. Nodes appear here, searchable and expandable.' +
         '</div>';

@@ -50,7 +50,7 @@
       const save = button('Save reviewed change', saveShared); save.disabled = true;
       const stage = button('Preview shared change', stageShared);
       const shared = node('section');
-      shared.append(node('h2','Save to this brain'),node('p','The intended-audience field is descriptive. Host policy controls access to the whole workspace artifact. Review the change before saving.'),reason,evidence,stage,save,diff);
+      shared.append(node('h2','Save to this knowledge well'),node('p','The intended-audience field is descriptive. Host policy controls access to the whole workspace artifact. Review the change before saving.'),reason,evidence,stage,save,diff);
       actions.append(button('New workspace', () => {
         if ((dirty || formDirty || sourceDirty) && !confirm('Discard the unsaved draft? Export it first to keep a copy.')) return;
         replace(M.fresh(schema), null); chooser.value = '';

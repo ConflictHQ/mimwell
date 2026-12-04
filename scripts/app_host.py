@@ -57,6 +57,13 @@ window.addEventListener('message', async event => {
     path = '/brain/revision'; query.set('scope', args.scope);
   } else if (operation === 'create') {
     path = '/brain/records/' + encodeURIComponent(args.kind); method = 'POST'; body = args.body;
+  } else if (operation === 'capabilities') {
+    if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length) {reply({error: 'Invalid app capability request'}); return;}
+    path = '/brain/capabilities';
+  } else if (operation === 'metric') {
+    if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(key => !['metric', 'arguments'].includes(key))) {reply({error: 'Invalid app Metric request'}); return;}
+    path = '/brain/metric'; method = 'POST';
+    body = {format: 'brain-app-metric-request/v1', metric: args.metric, arguments: args.arguments === undefined ? {} : args.arguments};
   } else if (operation === 'context') {
     path = '/brain/context'; method = 'POST'; body = args.body;
   } else {reply({error: 'Unsupported app operation'}); return;}

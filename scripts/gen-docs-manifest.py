@@ -39,6 +39,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from knowledge_paths import knowledge_excluded
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "app" / "docs-manifest.json"
 CONFIG = ROOT / "client.config.json"
@@ -162,9 +164,10 @@ def discover_markdown() -> list[str]:
             continue
         walker = base.rglob("*.md") if recursive else base.glob("*.md")
         for f in walker:
-            if not f.is_file() or f.name.lower() in skip:
+            rel = f.relative_to(ROOT).as_posix()
+            if not f.is_file() or f.name.lower() in skip or knowledge_excluded(rel, _knowledge()):
                 continue
-            found.add(f.relative_to(ROOT).as_posix())
+            found.add(rel)
     return sorted(found)
 
 

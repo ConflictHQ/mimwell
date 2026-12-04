@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "conflict:schema/curation-request/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "curation-request/v1"},
+    "action": {"enum": ["correct", "link", "merge", "split", "reconfirm", "archive"]},
+    "requestId": {"type": "string", "minLength": 1, "maxLength": 1800, "pattern": "\\S"},
+    "resource": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S"},
+    "reason": {"type": "string", "minLength": 1, "maxLength": 1600, "pattern": "\\S"},
+    "evidence": {"type": "array", "minItems": 1, "maxItems": 128,
+      "items": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S"}},
+    "changes": {"type": "array", "minItems": 1, "maxItems": 16,
+      "items": {"type": "object", "additionalProperties": false,
+        "properties": {
+          "record": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S"},
+          "expectedRevision": {"type": ["string", "null"], "maxLength": 256},
+          "after": {"type": ["object", "null"]}
+        },
+        "required": ["record", "expectedRevision", "after"]}},
+    "canonical": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S"},
+    "canonicalRevision": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S"},
+    "source": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S"},
+    "sourceRevision": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S"},
+    "relation": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S"}
+  },
+  "required": ["format", "action", "requestId", "resource", "reason", "evidence", "changes"]
+}

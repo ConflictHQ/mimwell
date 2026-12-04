@@ -13,6 +13,10 @@
     "decisions"
   ],
   "properties": {
+    "identity": {
+      "enum": ["title", "id"],
+      "description": "How records compile to node ids. \"title\" (default) slugs the title; \"id\" slugs each record's explicit id, which then stays stable across retitles. Changing it on an existing brain is an identifier migration."
+    },
     "$comment": {
       "type": "string"
     },
@@ -29,6 +33,11 @@
         ],
         "additionalProperties": false,
         "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "description": "Optional stable identity. Used for the node id when the document declares \"identity\": \"id\"."
+          },
           "title": {
             "type": "string",
             "minLength": 1
@@ -46,7 +55,17 @@
             }
           },
           "session": {
-            "type": "string"
+            "type": "string",
+            "description": "Legacy primary source session id. Compiles alongside sessions when both are present."
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "description": "Every source session id for this decision. Compiles one decided_in relation per distinct source, including the legacy session field."
           },
           "owner": {
             "type": "string",

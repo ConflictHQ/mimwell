@@ -12,7 +12,7 @@ import hashlib
 from pathlib import Path
 
 from brain_federation import FederationError, fields, text
-from context_access import ReadBoundary, record_paths
+from context_access import record_paths
 from context_bundle import encode
 from context_host import MAX_INPUT_BYTES
 from knowledge_policy import PolicyError, fingerprint, local_path, timestamp
@@ -113,12 +113,23 @@ class LocalRecordSource:
         Excluding evaluation time lets a freshly authorized request use a basis
         discovered earlier without freezing grants or release expiry checks.
         """
-        return fingerprint({"identity": self._identity, "revision": self.revision,
-                            "policy": self._boundary.policy.binding,
-                            "bindings": self._boundary.bindings, "publications": self._publications,
-                            "consumer": self._consumer, "principal": self._boundary.actor,
-                            "scopes": sorted(self._boundary.scopes),
-                            "protection": None if self._protection is None else self._protection.sha256})
+        # The snapshot is deep-copied at construction and never mutated (as `_revision`
+        # assumes), so the digest is kept per object identity of every input: a copy whose
+        # boundary, publications or protection was replaced is digested afresh.
+        boundary = self._boundary
+        inputs = (self._identity, self._revision, boundary, boundary.policy, boundary.bindings,
+                  boundary.actor, boundary.scopes, self._publications, self._consumer, self._protection)
+        cached = self.__dict__.get("_binding_memo")
+        if cached is not None and all(a is b for a, b in zip(cached[0], inputs)):
+            return cached[1]
+        value = fingerprint({"identity": self._identity, "revision": self.revision,
+                             "policy": boundary.policy.binding,
+                             "bindings": boundary.bindings, "publications": self._publications,
+                             "consumer": self._consumer, "principal": boundary.actor,
+                             "scopes": sorted(boundary.scopes),
+                             "protection": None if self._protection is None else self._protection.sha256})
+        self._binding_memo = (inputs, value)
+        return value
 
     def search(self, query, *, revision, audience, consumer, now, max_matches, max_bytes):
         from federation_search import source_search
@@ -153,8 +164,7 @@ class LocalRecordSource:
         # at the release clock, retaining the already-pinned immutable records.
         current = copy(self)
         boundary = self._boundary
-        current._boundary = ReadBoundary(boundary.policy, actor=boundary.actor, now=now,
-                                        scopes=boundary.scopes, bindings=boundary.bindings)
+        current._boundary = boundary.at(now)
         options = {'revision': self.revision, 'audience': audience, 'consumer': consumer,
                    'now': now, 'protected': self._protection is not None}
 
@@ -183,8 +193,7 @@ class LocalRecordSource:
             return False
         current = copy(self)
         boundary = self._boundary
-        current._boundary = ReadBoundary(boundary.policy, actor=boundary.actor, now=now,
-                                        scopes=boundary.scopes, bindings=boundary.bindings)
+        current._boundary = boundary.at(now)
         options = {'revision': revision, 'audience': audience, 'consumer': consumer, 'now': now,
                    'protected': self._protection is not None}
         for witness in witnesses:

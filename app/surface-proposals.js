@@ -19,7 +19,7 @@
 
   function entry(p) {
     var into = ACCEPT_INTO[p.kind] || 'the matching fill-in';
-    var simple = '<div class="kb-easy-only"><p>Someone suggested a connection. It has not been accepted.</p><p>' + esc(p.evidence || 'No source attached') + '</p><p>This queue is read-only. Ask a curator to accept or send it back using the owning brain’s writing workspace.</p><button type="button" data-kb-show-advanced>Show the exact suggestion</button></div>';
+    var simple = '<div class="kb-easy-only"><p>Someone suggested a connection. It has not been accepted.</p><p>' + esc(p.evidence || 'No source attached') + '</p><p>This queue is read-only. Ask a curator to accept or send it back using the owning knowledge well’s writing workspace.</p><button type="button" data-kb-show-advanced>Show the exact suggestion</button></div>';
     return '<li class="ks-entry">' + simple + '<div data-kb-advanced>' +
       '<div class="ks-entry-head"><span class="ks-chip">' + esc(p.kind) + '</span><span class="ks-chip">' + esc(p.rel) + '</span>' +
         confChip(p.confidence) + '<span class="ks-chip ks-chip-muted">by ' + esc(p.proposed_by) + '</span></div>' +
@@ -35,7 +35,7 @@
     }).then(function (data) {
       var list = (data && data.proposals) || [];
       if (!data) {
-        host.innerHTML = '<div class="ks-state"><div class="ks-state-title">No proposals file</div><div>Proposals are written by <span class="ks-mono">make aggregate-brain</span> when this brain federates children. A single brain has nothing to propose.</div></div>';
+        host.innerHTML = '<div class="ks-state"><div class="ks-state-title">No proposals file</div><div>Proposals are written by <span class="ks-mono">make aggregate-brain</span> when this knowledge well federates children. A single knowledge well has nothing to propose.</div></div>';
         return;
       }
       if (!list.length) {

@@ -146,7 +146,7 @@ def load_boundary(root, settings, *, actor, now):
     return boundary, ontology
 
 
-def _host_config(root, config_path, source):
+def _host_config(root, config_path, source, *, allow_selection=False):
     root = Path(root)
     if root.is_symlink():
         raise ContextError("Context root cannot be a symlink")
@@ -160,45 +160,69 @@ def _host_config(root, config_path, source):
         config_fields += ("corpus",)
     if isinstance(config, dict) and "usageLog" in config:
         config_fields += ("usageLog",)
+    if allow_selection and isinstance(config, dict) and "selection" in config:
+        config_fields += ("selection",)
     _object(config, config_fields, "context host configuration")
+    if "selection" in config:
+        _object(config["selection"], ("path", "sha256"), "context selection pin")
     if config["protocolVersion"] != "1.0":
         raise ContextError("Unsupported context host configuration")
     return root, config
 
 
-def load_snapshot(root, config_path, *, actor, now, references=None, validation_cache=None):
-    """Only the authenticated host chooses paths, identity and a reference plan."""
-    root, config = _host_config(root, config_path, "graph")
-    graph_config = config["graph"]
-    _object(graph_config, ("path", "sha256", "asOf"), "context graph snapshot")
-    graph = read_pinned(root, {key: graph_config[key] for key in ("path", "sha256")})
-    boundary, ontology = load_boundary(root, config, actor=actor, now=now)
-    return _context(root, config, graph, boundary, ontology, revision=graph_config["sha256"],
-                    as_of=graph_config["asOf"], references=references, validation_cache=validation_cache)
+def load_host(root, config_path, source, *, actor, now, allow_selection=False):
+    """One read of the host configuration and the boundary built from it (#627).
 
-
-def load_live(root, config_path, authority, *, actor, now, references=None, validation_cache=None):
-    """Serve the declared authority cell at request time instead of a pinned file (#229).
-
-    The host configuration names ``authority: {binding, audience}`` in place of
-    ``graph``. The graph is the authority's projection for ``audience`` at ``now``,
-    the same graph ``deliver()`` would publish, then the per-request boundary
-    applies exactly as in snapshot mode. Its revision is the SHA-256 of the graph's
-    canonical JSON and its ``asOf`` the journal head's write time, so a snapshot
-    of that graph written canonically answers byte-identically.
+    ``source`` is ``graph`` or ``authority``. Everything an operation answers from,
+    the snapshot and any policy-aware selection pinned beside it, is loaded
+    against this one boundary. A host configuration that declares ``selection`` is
+    refused unless the caller says it enforces the pin (``allow_selection``): every
+    other reader would serve it unfiltered.
     """
-    root, config = _host_config(root, config_path, "authority")
+    root, config = _host_config(root, config_path, source, allow_selection=allow_selection)
+    boundary, ontology = load_boundary(root, config, actor=actor, now=now)
+    return root, config, boundary, ontology
+
+
+def load_context(host, authority=None, *, references=None, validation_cache=None):
+    """The context snapshot for a loaded host: the pinned graph, or the live authority's projection.
+
+    With no ``authority`` the graph is the pinned snapshot at its declared ``asOf``.
+    With one, the host configuration names ``authority: {binding, audience}`` in place
+    of ``graph`` and the graph is the authority's projection for ``audience`` at the
+    boundary's ``now``, the same graph ``deliver()`` would publish (#229). Its revision
+    is the SHA-256 of the graph's canonical JSON and its ``asOf`` the journal head's
+    write time, so a snapshot of that graph written canonically answers byte-identically.
+    """
+    root, config, boundary, ontology = host
+    if authority is None:
+        graph_config = config["graph"]
+        _object(graph_config, ("path", "sha256", "asOf"), "context graph snapshot")
+        graph = read_pinned(root, {key: graph_config[key] for key in ("path", "sha256")})
+        return _context(root, config, graph, boundary, ontology, revision=graph_config["sha256"],
+                        as_of=graph_config["asOf"], references=references, validation_cache=validation_cache)
     settings = config["authority"]
     _object(settings, ("binding", "audience"), "context authority")
     if authority.contract.binding != settings["binding"]:
         raise ContextError("Context authority differs from its adopted binding")
-    boundary, ontology = load_boundary(root, config, actor=actor, now=now)
-    view = authority.read_snapshot(settings["audience"], at=now)
+    view = authority.read_snapshot(settings["audience"], at=boundary.now)
     if view["checkpoint"]["state"] != "active":
         raise ContextError("Context requires an active authority")
     graph = view["graph"]
     return _context(root, config, graph, boundary, ontology, revision=fingerprint(graph),
                     as_of=view["asOf"], references=references, validation_cache=validation_cache)
+
+
+def load_snapshot(root, config_path, *, actor, now, references=None, validation_cache=None):
+    """Only the authenticated host chooses paths, identity and a reference plan."""
+    return load_context(load_host(root, config_path, "graph", actor=actor, now=now),
+                        references=references, validation_cache=validation_cache)
+
+
+def load_live(root, config_path, authority, *, actor, now, references=None, validation_cache=None):
+    """Serve the declared authority cell at request time instead of a pinned file (#229)."""
+    return load_context(load_host(root, config_path, "authority", actor=actor, now=now), authority,
+                        references=references, validation_cache=validation_cache)
 
 
 def load_corpus(root, config):
@@ -275,4 +299,5 @@ def _context(root, config, graph, boundary, ontology, *, revision, as_of, refere
             raise ContextError("Context usage log scope is unavailable") from exc
     return ContextSnapshot(graph, boundary=boundary, brain_revision=revision,
                            as_of=as_of, recipe=recipe, collection=collection, references=references,
-                           freshness=freshness, corpus=load_corpus(root, config), usage_log_scope=usage_log_scope)
+                           freshness=freshness, corpus=load_corpus(root, config), usage_log_scope=usage_log_scope,
+                           marking_schema=ontology)

@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/knowledge-operation/v20",
+  "title": "Native plan-bound merge response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "authority",
+    "operation",
+    "contract",
+    "authorization",
+    "state",
+    "native",
+    "nativeSha256",
+    "nativeWire",
+    "requestWire",
+    "requestSha256"
+  ],
+  "properties": {
+    "format": {
+      "const": "knowledge-operation/v20"
+    },
+    "authority": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "operation": {
+      "enum": [
+        "ontology.merge.status",
+        "ontology.merge",
+        "ontology.merge.inspect"
+      ]
+    },
+    "contract": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the adopted knowledge policy the proposals are judged against."
+    },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "principal",
+        "evaluatedAt",
+        "revalidatedAt"
+      ],
+      "properties": {
+        "principal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "evaluatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "revalidatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "state": {
+      "const": "completed"
+    },
+    "native": {
+      "$ref": "ontology-merge.schema.json"
+    },
+    "nativeSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nativeWire": {
+      "type": "string"
+    },
+    "requestWire": {
+      "type": "string"
+    },
+    "requestSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.merge.status"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "native": {
+            "$ref": "ontology-merge.schema.json#/$defs/readiness"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.merge"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "native": {
+            "$ref": "ontology-merge.schema.json#/$defs/result"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.merge.inspect"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "native": {
+            "$ref": "ontology-merge.schema.json#/$defs/inspection"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -7,7 +7,7 @@
 
 # Mimwell
 
-Mimwell is a knowledge brain you run yourself. It compiles documents, decisions,
+Mimwell is a knowledge well you run yourself. It compiles documents, decisions,
 plans and records into one graph and search index. A portal serves that graph to
 people, and a retrieval agent answers from it.
 
@@ -39,7 +39,7 @@ not qualify a host platform; the rest of the portal remains independently usable
 ```sh
 python3 -m pip install -r requirements.txt
 npm ci
-make verify    # build the empty brain and run its smoke tests
+make verify    # build the empty well and run its smoke tests
 npm run dev    # preview the portal locally through Wrangler
 ```
 
@@ -66,7 +66,7 @@ verifies the current sources. No account credentials are included.
 - The sensemaking workbench (concepts, evidence, assessments and strategic maps)
   is opt-in. Add `sensemaking` to `profile.overlays` in `client.config.json`
   to compose its record kinds and show its page.
-- Brain apps are small, sandboxed apps served by an authenticated app host.
+- Well apps are small, sandboxed apps served by an authenticated app host.
   Scaffold one with `python3 scripts/new-brain-app.py --id <app-id>` and check it with
   `python3 scripts/check-brain-apps.py`.
 

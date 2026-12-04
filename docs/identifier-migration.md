@@ -3,7 +3,7 @@
 These are explicit operator tools, separate from ordinary builds and template
 updates. They preview selected current plain JSON files, save exact preimages and
 apply only a reviewed plan while the operator keeps all writers stopped. They do
-not walk a brain, rewrite native records or retire existing compatibility readers.
+not walk a knowledge well, rewrite native records or retire existing compatibility readers.
 
 `scripts/migrate-identifiers.py --kind schema-root` renames only the root
 `x-conflict` JSON Schema annotation to `x-mimwell`. Its `--kind kg` scope and

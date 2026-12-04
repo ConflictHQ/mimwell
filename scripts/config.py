@@ -53,6 +53,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "client.config.json"
 SCHEMA_PATH = ROOT / "schemas" / "client.config.schema.json"
+RUNTIMES = ("python", "typescript", "go", "rust")
 
 # Keys whose string value is a path to a referenced file, registered from the
 # center. Resolved to absolute Paths on load: section -> [keys].
@@ -72,6 +73,9 @@ _DEFAULTS: dict[str, Any] = {
         # editor_role gates /api/edit when features.authoring_access_gate is on.
         "storage_mode": "json-commit",
         "editorial": "direct",
+        # Ontology changes through the authoring layer: who commits an accepted
+        # change (operator|auto) and where it lands (direct|pr).
+        "ontology": {"commit": "operator", "review": "direct"},
         "branch": "main",
         "bot": {"name": "", "email": ""},
         "editor_role": "",
@@ -94,6 +98,12 @@ _DEFAULTS: dict[str, Any] = {
         "shortName": "",
         "purpose": "",
         "owner": {"kind": "organization", "name": ""},
+    },
+    "engine": {
+        # Which engine runtime builds this well (#578). python is the reference
+        # engine in scripts/; any other runtime is a prebuilt release pinned by
+        # engine.release (scripts/engine-runtime.py verifies it).
+        "runtime": "python",
     },
     "scope": {
         # The scope spine. An instance that declares nothing is a project-scope
@@ -286,7 +296,7 @@ def _resolve_owner_seam(data: dict[str, Any]) -> None:
         brain["owner"] = {"kind": "organization", "name": client["name"]}
 
 
-def _resolve_pointers(data: dict[str, Any]) -> None:
+def _resolve_pointers(data: dict[str, Any], root: Path | None = None) -> None:
     """Rewrite referenced-file pointer strings to absolute Paths, in place."""
     for section, keys in _POINTER_KEYS.items():
         block = data.get(section)
@@ -295,40 +305,66 @@ def _resolve_pointers(data: dict[str, Any]) -> None:
         for key in keys:
             val = block.get(key)
             if isinstance(val, str) and val:
-                block[key] = (ROOT / val).resolve()
+                block[key] = ((ROOT if root is None else root) / val).resolve()
 
 
-def _validate(data: dict[str, Any]) -> None:
+def _validate(data: dict[str, Any], schema_path: Path | None = None) -> None:
     """Schema validation. A clean no-op when jsonschema or the schema file is
     absent (the schema may not be present in a minimal install). When the schema
     IS present and the config is INVALID, fail fast with a concise, sourced
     one-liner naming client.config.json and the offending key — not a raw
     jsonschema traceback surfaced through whichever unrelated script triggered
     the import."""
-    if not SCHEMA_PATH.exists():
+    schema_path = SCHEMA_PATH if schema_path is None else schema_path
+    if not schema_path.exists():
         return
     try:
         import jsonschema  # type: ignore
         from jsonschema import ValidationError  # type: ignore
     except ImportError:
         return
-    schema = json.loads(SCHEMA_PATH.read_text())
+    schema = json.loads(schema_path.read_text())
     try:
         jsonschema.validate(instance=data, schema=schema)
     except ValidationError as exc:
         key = ".".join(str(p) for p in exc.absolute_path) or "(root)"
         raise SystemExit(
             f"client.config.json is invalid at '{key}': {exc.message}\n"
-            f"  (validated against {SCHEMA_PATH.name})"
+            f"  (validated against {schema_path.name})"
         ) from None
 
 
-def _load() -> _Settings:
-    data = json.loads(CONFIG_PATH.read_text())
-    _validate(data)
+def _check_engine(data: dict[str, Any]) -> None:
+    """engine.runtime must be a known runtime, and a non-python runtime must pin
+    engine.release. The schema says so too; this holds when jsonschema is absent."""
+    engine = data.get("engine")
+    if not isinstance(engine, dict):
+        return
+    runtime = engine.get("runtime", "python")
+    if runtime not in RUNTIMES:
+        raise SystemExit(
+            f"client.config.json is invalid at 'engine.runtime': {runtime!r} is not one of {', '.join(RUNTIMES)}"
+        )
+    if runtime != "python" and not isinstance(engine.get("release"), dict):
+        raise SystemExit(
+            f"client.config.json is invalid at 'engine': runtime {runtime!r} needs engine.release (version and sha256)"
+        )
+
+
+def _load(root: Path | None = None) -> _Settings:
+    config_path = CONFIG_PATH if root is None else root / "client.config.json"
+    schema_path = None if root is None else root / "schemas" / "client.config.schema.json"
+    data = json.loads(config_path.read_text())
+    _validate(data, schema_path)
+    _check_engine(data)
     _resolve_owner_seam(data)
-    _resolve_pointers(data)
+    _resolve_pointers(data, root)
     return _Settings(data)
+
+
+def load_for_root(root: Path) -> _Settings:
+    """Read an explicitly selected well without replacing this process's settings."""
+    return _load(root)
 
 
 # Module-level singleton, loaded + validated + frozen exactly once on import.

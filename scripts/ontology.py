@@ -7,19 +7,23 @@ No extension code or external JSON Schema references are executed or fetched.
 from __future__ import annotations
 
 from copy import deepcopy
+from decimal import Decimal
 import hashlib
 import json
+import json_numbers as numeric_json
 from pathlib import Path
 import re
 import unicodedata
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError, validators
 from referencing import Registry as SchemaRegistry, Resource
 
 from evidence import validate_record as validate_evidence_record
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_VERSION = "1.0"
+# The levels of markings.MARKINGS, held here so a package that ships this module alone still loads.
+MARKING_LEVELS = ("public", "internal", "confidential", "client-restricted")
 SEMVER = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 
 
@@ -82,6 +86,42 @@ def _local_schema(value):
             _local_schema(child)
 
 
+def _exact_integer(_checker, value):
+    if isinstance(value, Decimal):
+        return value == value.to_integral_value()
+    return Draft202012Validator.TYPE_CHECKER.is_type(value, "integer")
+
+
+def _exact_multiple(validator, divisor, value, _schema):
+    if not validator.is_type(value, "number"):
+        return
+    decimal, step = numeric_json.decimal_value(value), numeric_json.decimal_value(divisor)
+    if not decimal:
+        return
+    _, digits, exponent = decimal.as_tuple()
+    _, divisor_digits, divisor_exponent = step.as_tuple()
+    numerator = int("".join(map(str, digits)))
+    denominator = int("".join(map(str, divisor_digits)))
+    # Work on integer coefficients. Modulo in the active Decimal context
+    # can round or fail for values with more digits than that context.
+    scale = exponent - divisor_exponent
+    if scale >= 0:
+        remainder = numerator * pow(10, scale, denominator) % denominator
+    elif -scale >= len(digits):
+        remainder = numerator
+    else:
+        remainder = numerator % (denominator * 10 ** -scale)
+    if remainder:
+        yield ValidationError(f"{value!r} is not a multiple of {divisor!r}")
+
+
+ExactPayloadValidator = validators.extend(
+    Draft202012Validator,
+    validators={"multipleOf": _exact_multiple},
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine("integer", _exact_integer),
+)
+
+
 class Registry:
     def __init__(self, declaration, schemas=ROOT / "schemas"):
         self.declaration = deepcopy(declaration)
@@ -106,6 +146,7 @@ class Registry:
         builtins = set(self.node_schema["properties"]["kind"]["enum"])
         self.compiled = {}
         self.payloads = {}
+        self._validated = set()  # digests of records that validated cleanly (see _valid_before)
         for kid, kind in self.kinds.items():
             for facet, field in (("kind", "class"), ("mutability", "mutability"), ("source", "source")):
                 if kind.get(field) not in (declaration.get("classes") or {}).get(facet, []):
@@ -124,19 +165,38 @@ class Registry:
             if payload is not None:
                 _local_schema(payload)
                 try:
-                    Draft202012Validator.check_schema(payload)
+                    exact_payload = numeric_json.for_validation(payload)
+                    ExactPayloadValidator(ExactPayloadValidator.META_SCHEMA).validate(exact_payload)
                 except Exception as exc:
                     raise OntologyError(f"kind {kid}: invalid payloadSchema: {exc}") from exc
-                self.payloads[kid] = Draft202012Validator(payload)
+                self.payloads[kid] = ExactPayloadValidator(exact_payload)
             adapter = kind.get("adapter")
             if adapter is not None:
-                if not isinstance(adapter, dict) or set(adapter) != {"records", "idField", "titleField"}:
-                    raise OntologyError(f"kind {kid}: adapter requires records, idField and titleField only")
+                if not isinstance(adapter, dict) or set(adapter) - {"links", "markingField"} != {"records", "idField", "titleField"}:
+                    raise OntologyError(f"kind {kid}: adapter requires records, idField and titleField, plus optional links")
+                if "markingField" in adapter and not (isinstance(adapter["markingField"], str) and adapter["markingField"]):
+                    raise OntologyError(f"kind {kid}: adapter markingField must name a field")
                 if len(mapped) != 1 or not kind.get("artifact") or not all(
-                        isinstance(value, str) and value for value in adapter.values()):
+                        isinstance(adapter[key], str) and adapter[key] for key in ("records", "idField", "titleField")):
                     raise OntologyError(f"kind {kid}: adapter requires one node kind, artifact and field names")
                 if self.id_conventions[kid] not in ("slug", "path", "external"):
                     raise OntologyError(f"kind {kid}: unsupported adapter identity convention")
+                links = adapter.get("links", [])
+                if not isinstance(links, list):
+                    raise OntologyError(f"kind {kid}: adapter links must be a list")
+                for link in links:
+                    if not isinstance(link, dict) or set(link) != {"field", "rel", "target"} or not all(
+                            isinstance(value, str) and value for value in link.values()):
+                        raise OntologyError(f"kind {kid}: each adapter link requires field, rel and target only")
+                    if link["rel"] not in self.edges:
+                        raise OntologyError(f"kind {kid}: adapter link uses undeclared relation {link['rel']!r}")
+                    if link["target"] not in self.kinds:
+                        raise OntologyError(f"kind {kid}: adapter link targets undeclared kind {link['target']!r}")
+                    edge = self.edges[link["rel"]]
+                    if edge.get("domain") and kid not in edge["domain"]:
+                        raise OntologyError(f"kind {kid}: relation {link['rel']!r} domain excludes this kind")
+                    if edge.get("range") and link["target"] not in edge["range"]:
+                        raise OntologyError(f"kind {kid}: relation {link['rel']!r} range excludes {link['target']!r}")
         for node, kinds in self.compiled.items():
             payload_specs = [self.kinds[k].get("payloadSchema") for k in kinds]
             if any(spec != payload_specs[0] for spec in payload_specs):
@@ -217,9 +277,9 @@ class Registry:
         envelope = json.loads((schemas / "brain-envelope.schema.json").read_text())
         envelope["properties"]["nodes"]["items"] = self.node_schema
         envelope["properties"]["edges"]["items"] = self.edge_schema
-        marker = envelope.get("x-mimwell", envelope.get("x-conflict"))
+        marker = envelope.get("x-mimwell")
         if not isinstance(marker, dict) or "version" not in marker:
-            raise OntologyError("brain envelope schema requires x-mimwell or legacy x-conflict version")
+            raise OntologyError("brain envelope schema requires an x-mimwell version")
         envelope["properties"]["meta"]["properties"]["version"]["const"] = marker["version"]
         self.envelope_validator = Draft202012Validator(envelope, registry=resources)
 
@@ -241,10 +301,27 @@ class Registry:
             raise OntologyError(f"unknown taxonomy term {term!r}")
         return sorted(tid for tid, value in self.terms.items() if term in value.get("broader", []))
 
+    def _valid_before(self, category, record):
+        """The digest of a record, and whether a record with these exact contents already validated cleanly.
+
+        Validation depends only on the record and this registry, and a build validates the same
+        records at several stages, so a clean result is remembered by content. Errors are never
+        remembered: their messages carry the record's position."""
+        try:
+            raw = numeric_json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError):
+            return None, False
+        digest = hashlib.blake2b((category + "\0" + raw).encode("utf-8", "surrogatepass"), digest_size=16).digest()
+        return digest, digest in self._validated
+
     def validate_records(self, nodes, edges):
         errors = []
         for category, records, validator in (("node", nodes, self.node_validator), ("edge", edges, self.edge_validator)):
             for index, record in enumerate(records):
+                digest, known = self._valid_before(category, record)
+                if known:
+                    continue
+                before = len(errors)
                 for error in validator.iter_errors(record):
                     errors.append(f"{category}[{index}]/{'/'.join(map(str, error.path))}: {error.message}")
                 if isinstance(record, dict):
@@ -260,8 +337,15 @@ class Registry:
                         errors.append(f"node[{index}]: identity does not match its declared kind mapping")
                     for kid in mapped:
                         if kid in self.payloads:
-                            for error in self.payloads[kid].iter_errors(record.get("data", {})):
+                            for error in self.payloads[kid].iter_errors(numeric_json.for_validation(record.get("data", {}))):
                                 errors.append(f"node[{index}]/data ({kid}): {error.message}")
+                        # Typed property values (#588); the message names the record and property, never the value.
+                        # Only `data`: the record's own fields (status, title) carry lifecycle values the kind does not declare.
+                        from property_values import value_errors  # shipped beside ontology.py (#588)
+                        errors.extend(f"node[{index}] ({kid}): {e}"
+                                      for e in value_errors(self.kinds[kid], record.get("data") or {}, record["id"]))
+                if digest is not None and len(errors) == before:
+                    self._validated.add(digest)
         if errors:
             raise OntologyError("\n".join(errors))
 
@@ -287,7 +371,7 @@ class Registry:
             for side, field in (("domain", "source"), ("range", "target")):
                 endpoint = by_id.get(edge[field])
                 if endpoint is None:
-                    if field == "target" and eid in self.joins:
+                    if field == "target" and (eid in self.joins or edge.get("scope") == "parent"):
                         continue
                     raise OntologyError(f"edge {eid}: unresolved {field} {edge[field]!r}")
                 permitted = self.edges[eid].get(side, [])
@@ -313,7 +397,7 @@ class Registry:
                 raise OntologyError(f"kind {kid}: adapter artifact must be local and cannot follow symlinks")
             if not path.exists():
                 raise OntologyError(f"kind {kid}: missing adapter artifact {relative}")
-            data = json.loads(path.read_text())
+            data = numeric_json.loads(path.read_text())
             rows = data.get(adapter["records"]) if isinstance(data, dict) else None
             if not isinstance(rows, list):
                 raise OntologyError(f"kind {kid}: adapter records must be an array")
@@ -332,10 +416,62 @@ class Registry:
                 if identity in seen:
                     raise OntologyError(f"kind {kid}: duplicate adapter identity {identity!r}")
                 seen.add(identity)
-                nodes.append({"id": f"{kid}:{identity}", "kind": _names(kind["node"])[0],
-                              "title": title, "source": relative.as_posix(), "data": row})
+                node = {"id": f"{kid}:{identity}", "kind": _names(kind["node"])[0],
+                        "title": title, "source": relative.as_posix(), "data": row}
+                if "markingField" in adapter:
+                    # Each record carries its own marking (#935). One without a known level
+                    # is refused, so a record is never released wider than its source said.
+                    marking = row.get(adapter["markingField"])
+                    if marking not in MARKING_LEVELS:
+                        raise OntologyError(f"kind {kid}: record {identity!r} requires a marking in {adapter['markingField']!r}")
+                    node["marking"] = marking
+                nodes.append(node)
         self.validate_records(nodes, [])
         return nodes
+
+    def compile_extension_links(self, nodes):
+        """Declared adapter links -> edges over the settled node set.
+
+        A link reads `field` from each record of its kind; the value is one target
+        identity or a list of them. An identity may be an object `{"id": ...}`
+        whose other keys become the edge's `data` (a link's role or type). A value resolves to `<target>:<value>` first,
+        then to a node whose id is the value itself, and only to a node of the
+        declared target kind. An unresolved value emits nothing, the same posture
+        as the compiler's join linkers: a citation to a record outside this brain
+        is not a compile failure and never a dangling edge.
+        """
+        by_id = {n["id"]: n for n in nodes}
+        edges = []
+        for kid, kind in self.kinds.items():
+            links = (kind.get("adapter") or {}).get("links") or []
+            if not links:
+                continue
+            prefix = f"{kid}:"
+            for node in nodes:
+                if not node["id"].startswith(prefix) or kid not in self.semantic_kinds(node):
+                    continue
+                data = node.get("data") or {}
+                for link in links:
+                    value = data.get(link["field"])
+                    if value is None:
+                        continue
+                    values = value if isinstance(value, list) else [value]
+                    for item in values:
+                        v = item.get("id") if isinstance(item, dict) else item
+                        if not isinstance(v, str) or not v:
+                            raise OntologyError(f"kind {kid}: link field {link['field']!r} values must be "
+                                                "identities or objects with a string id")
+                        extra = {k: x for k, x in item.items() if k != "id"} if isinstance(item, dict) else {}
+                        for candidate in (f"{link['target']}:{v}", v):
+                            target = by_id.get(candidate)
+                            if target is not None and link["target"] in self.semantic_kinds(target):
+                                if candidate != node["id"]:
+                                    edge = {"source": node["id"], "target": candidate, "rel": link["rel"]}
+                                    if extra:
+                                        edge["data"] = extra
+                                    edges.append(edge)
+                                break
+        return edges
 
 
 def load_registry(root):
@@ -343,7 +479,7 @@ def load_registry(root):
     if not path.exists():
         return None
     try:
-        declaration = json.loads(path.read_text())
+        declaration = numeric_json.loads(path.read_text())
     except (OSError, ValueError) as exc:
         raise OntologyError(f"cannot load {path}: {exc}") from exc
     if "registry" not in declaration:

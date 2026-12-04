@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/knowledge-operation/v17",
+  "title": "Object-set query response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "authority", "operation", "contract", "authorization", "state", "native", "nativeSha256", "nativeWire", "requestWire", "requestSha256"],
+  "properties": {
+    "format": { "const": "knowledge-operation/v17" },
+    "authority": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "operation": { "const": "object.query" },
+    "contract": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the well's brain-schema.json, the property schema and markings the query was judged against." },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principal", "evaluatedAt", "revalidatedAt"],
+      "properties": {
+        "principal": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "evaluatedAt": { "type": "string", "format": "date-time" },
+        "revalidatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "state": { "const": "completed" },
+    "native": {
+      "description": "The object_sets.run answer for the actor: a page of records, or an aggregate.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["records", "next_cursor"],
+          "properties": {
+            "records": { "type": "array", "items": { "type": "object" } },
+            "next_cursor": { "type": ["string", "null"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["count"],
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "groups": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "count"],
+                "properties": { "value": {}, "count": { "type": "integer", "minimum": 1 } }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "nativeSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "nativeWire": { "type": "string" },
+    "requestWire": { "type": "string" },
+    "requestSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

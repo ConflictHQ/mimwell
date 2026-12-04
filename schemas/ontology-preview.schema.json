@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ontology-preview.schema.json",
+  "title": "Ontology preview report (#572)",
+  "description": "What the current records look like when recompiled under a branch ontology, beside the base ontology: node and edge counts per kind, every record that fails validation with its reason, and the ontology sha256 on each side. Produced by scripts/ontology-preview.py from a standby copy of the authority. Carries no clock; `proposalId` is the id of the ontology proposal (ontology-proposal.schema.json) for the same two refs, so the report attaches to it by that id.",
+  "type": "object",
+  "required": ["format", "proposalId", "base", "branch", "standby", "authorities"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "ontology-preview/v1" },
+    "proposalId": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
+    "base": { "$ref": "#/$defs/side" },
+    "branch": { "$ref": "#/$defs/side" },
+    "standby": {
+      "description": "The disposable copy the preview compiled in. `kept` is true only with --keep; `path` is then where it is.",
+      "type": "object",
+      "required": ["kept", "snapshotSha256"],
+      "additionalProperties": false,
+      "properties": {
+        "kept": { "type": "boolean" },
+        "path": { "type": "string", "minLength": 1 },
+        "snapshotSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      }
+    },
+    "authorityUnread": {
+      "description": "Present when the well adopts a SQLite authority whose records could not be read (another driver, an unset dsn, a schema that needs migration): why, and that its records are not part of this report.",
+      "type": "string", "minLength": 1
+    },
+    "authorities": {
+      "description": "The authorities the snapshot captured (id and adapter kind); the working files are always captured.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["sqlite-authority", "file", "tree"] }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "counts": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "failure": {
+      "type": "object",
+      "required": ["category", "id", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "category": { "enum": ["node", "edge"] },
+        "id": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "side": {
+      "type": "object",
+      "required": ["ref", "commit", "ontologySha256", "compiled"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": { "type": "string", "minLength": 1 },
+        "commit": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" },
+        "ontologySha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "compiled": { "type": "boolean" },
+        "error": { "type": "string", "minLength": 1 },
+        "nodes": { "$ref": "#/$defs/counts" },
+        "edges": { "$ref": "#/$defs/counts" },
+        "failures": { "type": "array", "items": { "$ref": "#/$defs/failure" } }
+      },
+      "allOf": [
+        { "if": { "properties": { "compiled": { "const": true } } },
+          "then": { "required": ["nodes", "edges", "failures"] },
+          "else": { "required": ["error"] } }
+      ]
+    }
+  }
+}

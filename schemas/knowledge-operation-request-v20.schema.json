@@ -1,0 +1,157 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "authority",
+    "operation",
+    "arguments"
+  ],
+  "properties": {
+    "format": {
+      "const": "knowledge-operation-request/v20"
+    },
+    "authority": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "operation": {
+      "enum": [
+        "ontology.merge.status",
+        "ontology.merge",
+        "ontology.merge.inspect"
+      ]
+    },
+    "arguments": {
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/knowledge-operation-request/v20",
+  "title": "Native plan-bound merge request",
+  "oneOf": [
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.merge.status"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "proposal",
+            "expectedProposalSha256",
+            "migrationPlan",
+            "recipe"
+          ],
+          "properties": {
+            "proposal": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{16}$"
+            },
+            "expectedProposalSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "migrationPlan": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object"
+                }
+              ]
+            },
+            "recipe": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}@[0-9]+\\.[0-9]+\\.[0-9]+$"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.merge"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "proposal",
+            "expectedProposalSha256",
+            "migrationPlan",
+            "recipe",
+            "observationToken"
+          ],
+          "properties": {
+            "proposal": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{16}$"
+            },
+            "expectedProposalSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "migrationPlan": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object"
+                }
+              ]
+            },
+            "recipe": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}@[0-9]+\\.[0-9]+\\.[0-9]+$"
+                }
+              ]
+            },
+            "observationToken": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400000
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.merge.inspect"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "resultId"
+          ],
+          "properties": {
+            "resultId": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

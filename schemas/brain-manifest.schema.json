@@ -150,6 +150,10 @@
           ],
           "description": "Compiled-brain envelope version (app/brain-meta.json)."
         },
+        "runtime": {
+          "enum": ["python", "typescript", "go", "rust"],
+          "description": "The engine runtime selected by client.config.json engine.runtime (#578). Absent in a manifest written before the key existed, which means python."
+        },
         "schema_present": {
           "type": "boolean",
           "description": "Whether the instance carries brain-schema.json at all. False means pre-ontology generation."

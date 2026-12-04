@@ -15,7 +15,10 @@ Rules file schema
     "Entity Name": "correct-type",             # override the node's type
     "Other Entity": null                        # null => drop the entity
   },
-  "drops": ["entity to remove", ...]            # entity names to remove outright
+  "drops": ["entity to remove", ...],           # entity names to remove outright
+  "relations": {
+    "extracted verb": "declared-relation"       # read by gen-brain.py, not this script
+  }
 }
 
 Semantics (mirrors the source curation this was ported from):

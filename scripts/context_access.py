@@ -90,13 +90,35 @@ class ReadBoundary:
             if any(not isinstance(key, str) or not key or not isinstance(value, str) or not value
                    for key, value in table.items()):
                 raise ContextAccessError("Context bindings must name policy resources")
+        self._authorize_scopes(at)
+
+    def _authorize_scopes(self, at):
         for scope in self.scopes:
             try:
-                rules, _, _ = policy.effective(scope, at)
+                rules, _, _ = self.policy.effective(scope, at)
             except (KeyError, PolicyError) as exc:
                 raise ContextAccessError("Requested context scope is unavailable") from exc
             if self.principal not in rules["readers"]:
                 raise ContextAccessError("Requested context scope is unavailable")
+
+    def at(self, now: str) -> "ReadBoundary":
+        """The same principal, scopes and bindings, authorized afresh at `now`.
+
+        The bindings were deep-copied and validated when this boundary was built and are
+        never mutated, so the new boundary shares them instead of copying them again. The
+        principal and every scope's readership are checked again at `now`, and no read
+        decision is carried over.
+        """
+        fresh = object.__new__(ReadBoundary)
+        fresh.policy, fresh.actor, fresh.scopes, fresh.bindings = self.policy, self.actor, self.scopes, self.bindings
+        fresh.principal = policy_principal(self.policy, self.actor)
+        fresh.now = now
+        fresh._decisions = {}
+        at = timestamp(now)
+        if not fresh.scopes or fresh.principal is None:
+            raise ContextAccessError("Context read configuration is invalid or unavailable")
+        fresh._authorize_scopes(at)
+        return fresh
 
     def permits(self, table, identity):
         resource_id = self.bindings[table].get(identity)

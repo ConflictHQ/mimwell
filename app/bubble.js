@@ -41,6 +41,31 @@
     } catch (e) { /* cookies disabled */ }
   }
 
+  // Server-sent events: split complete frames off the buffer. Returns the parsed
+  // {event, data} frames and the unparsed remainder (a frame still arriving).
+  // CRLF and CR line endings are normalized; a CR at the end of the buffer may be
+  // the first half of a CRLF, so it waits for the next chunk.
+  function sseParse(buffer) {
+    const text = buffer.replace(/\r\n|\r(?!$)/g, "\n");
+    const events = [];
+    let start = 0, end;
+    while ((end = text.indexOf("\n\n", start)) >= 0) {
+      const frame = text.slice(start, end);
+      start = end + 2;
+      let event = "message";
+      const data = [];
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+      }
+      if (!data.length && event === "message") continue;
+      let value = {};
+      try { value = data.length ? JSON.parse(data.join("\n")) : {}; } catch (e) { value = {}; }
+      events.push({ event, data: value });
+    }
+    return { events, rest: text.slice(start) };
+  }
+
   // Sane defaults mirroring client.config.json's branding schema, used if the
   // config fetch fails so the bubble still renders and works. Only the accent
   // (primary/link) and fonts come from config; surface/text neutrals are
@@ -98,15 +123,17 @@
       --kbb-text-muted:#56575D;
       --kbb-text-faint:#86868B;
       --kbb-strong:#000000;`,
-    dark: `
-      --kbb-bg:#0B1619;
-      --kbb-bg-deep:#060D0F;
-      --kbb-surface:#0F1E22;
-      --kbb-border:#1D3238;
-      --kbb-border-light:#27414A;
-      --kbb-text:#F8F8F8;
-      --kbb-text-muted:#888888;
-      --kbb-text-faint:#555555;
+    // Dark neutrals follow branding.colors (the brand's dark palette, as
+    // theme.css does for pages); the stock values fill any color not given.
+    dark: (c) => `
+      --kbb-bg:${c.bg || "#0B1619"};
+      --kbb-bg-deep:${c.bgDeep || "#060D0F"};
+      --kbb-surface:${c.surface || "#0F1E22"};
+      --kbb-border:${c.border || "#1D3238"};
+      --kbb-border-light:${c.borderLight || "#27414A"};
+      --kbb-text:${c.text || "#F8F8F8"};
+      --kbb-text-muted:${c.textMuted || "#888888"};
+      --kbb-text-faint:${c.textFaint || "#555555"};
       --kbb-strong:#FFFFFF;`,
   };
 
@@ -135,9 +162,9 @@
     // is absent), then per-theme overrides at higher specificity that win when
     // <html data-theme> flips — so the bubble reskins with no JS re-render.
     const vars = `
-    :root { ${seam}${THEME_VARS.dark} }
+    :root { ${seam}${THEME_VARS.dark(c)} }
     :root[data-theme="light"] { ${THEME_VARS.light} }
-    :root[data-theme="dark"] { ${THEME_VARS.dark} }`;
+    :root[data-theme="dark"] { ${THEME_VARS.dark(c)} }`;
 
     const css = `
   #kb-bubble-btn { position:fixed; bottom:22px; right:22px; z-index:9999; width:52px; height:52px;
@@ -154,10 +181,18 @@
   #kb-chat.max .kb-msg { max-width:760px; font-size:14px; }
   #kb-chat-expand { background:none; border:none; color:var(--kbb-text-muted); font-size:14px; cursor:pointer; margin-right:6px; }
   #kb-chat-expand:hover, #kb-chat-close:hover { color:var(--kbb-text); }
-  #kb-chat-mode { background:var(--kb-mode-bg); border:1px solid var(--kbb-border-light); border-radius:10px; color:var(--kbb-text-muted); font-size:10px;
+  #kb-chat-mode, #kb-chat-scope { background:var(--kb-mode-bg); border:1px solid var(--kbb-border-light); border-radius:10px; color:var(--kbb-text-muted); font-size:10px;
     font-family:var(--kb-font-mono); text-transform:uppercase; letter-spacing:.05em; cursor:pointer;
     padding:2px 9px; margin-right:8px; }
-  #kb-chat-mode:hover { color:var(--kbb-text); border-color:var(--kbb-text-faint); }
+  #kb-chat-mode:hover, #kb-chat-scope:hover { color:var(--kbb-text); border-color:var(--kbb-text-faint); }
+  #kb-chat-scope[hidden] { display:none; }
+  #kb-chat-settings { padding:10px 14px; background:var(--kbb-bg-deep); border-bottom:1px solid var(--kbb-border);
+    display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; font-size:12px; color:var(--kbb-text-muted); }
+  #kb-chat-settings[hidden] { display:none; }
+  #kb-chat-settings b { font-family:var(--kb-font-mono); font-size:9px; font-weight:700; letter-spacing:.08em;
+    text-transform:uppercase; color:var(--kbb-text-faint); }
+  #kb-chat-settings label { display:inline-flex; align-items:center; gap:5px; cursor:pointer; }
+  #kb-chat-settings input { accent-color:var(--kb-primary); margin:0; }
   #kb-chat-head { padding:10px 14px; background:var(--kbb-bg-deep); border-bottom:1px solid var(--kbb-border); display:flex;
     justify-content:space-between; align-items:center; }
   #kb-chat-head b { font-family:var(--kb-font-heading); font-weight:400; letter-spacing:.08em; color:var(--kb-primary);
@@ -169,6 +204,7 @@
   .kb-msg.user { align-self:flex-end; background:var(--kbb-border); white-space:pre-wrap; }
   .kb-msg.bot { align-self:flex-start; background:var(--kbb-surface); border:1px solid var(--kbb-border); }
   .kb-msg.bot.thinking { color:var(--kbb-text-faint); font-style:italic; }
+  .kb-msg.bot.note { color:var(--kbb-text-muted); font-size:12px; }
   .kb-msg.bot p { margin:0 0 8px; } .kb-msg.bot p:last-child { margin-bottom:0; }
   .kb-msg.bot h4 { font-family:var(--kb-font-heading); font-weight:400; font-size:13px; letter-spacing:.06em;
     text-transform:uppercase; color:var(--kb-primary); margin:12px 0 6px; }
@@ -214,11 +250,41 @@
     panel.id = "kb-chat";
     panel.innerHTML = `
       <div id="kb-chat-head"><div><b></b><small></small></div>
-        <div><button id="kb-chat-mode" title="Answer depth — click to cycle"></button><button id="kb-chat-expand" aria-label="Expand" title="Expand">⛶</button><button id="kb-chat-close" aria-label="Close">✕</button></div></div>
+        <div><button id="kb-chat-scope" title="What the assistant searches" aria-expanded="false" aria-controls="kb-chat-settings" hidden></button><button id="kb-chat-mode" title="Answer depth — click to cycle"></button><button id="kb-chat-expand" aria-label="Expand" title="Expand">⛶</button><button id="kb-chat-close" aria-label="Close">✕</button></div></div>
+      <div id="kb-chat-settings" role="group" aria-label="Search in" hidden><b>Search in</b></div>
       <div id="kb-chat-log"></div>
       <form id="kb-chat-form"><input id="kb-chat-input" autocomplete="off"/>
         <button id="kb-chat-send" type="submit">SEND</button></form>`;
     document.body.appendChild(panel);
+
+    // The panel can cover what the reader is looking at: drag it by its header
+    // (the header's buttons still click). It stays inside the viewport, and a
+    // dragged position does not carry into or out of the expanded view.
+    {
+      const head = panel.querySelector("#kb-chat-head");
+      head.style.cursor = "grab";
+      let drag = null, moved = false;
+      head.addEventListener("pointerdown", (e) => {
+        if (e.target.closest("button") || panel.classList.contains("max")) return;
+        const r = panel.getBoundingClientRect();
+        drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, sx: e.clientX, sy: e.clientY };
+        moved = false;
+        // Capture now: a quick drag leaves the header before the threshold.
+        head.setPointerCapture(e.pointerId);
+      });
+      head.addEventListener("pointermove", (e) => {
+        if (!drag) return;
+        if (!moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 6) return;
+        if (!moved) { moved = true; panel.style.transition = "none"; }
+        const x = Math.max(0, Math.min(e.clientX - drag.dx, innerWidth - panel.offsetWidth));
+        const y = Math.max(0, Math.min(e.clientY - drag.dy, innerHeight - panel.offsetHeight));
+        panel.style.left = x + "px"; panel.style.top = y + "px";
+        panel.style.right = "auto"; panel.style.bottom = "auto";
+      });
+      const end = () => { drag = null; panel.style.transition = ""; };
+      head.addEventListener("pointerup", end);
+      head.addEventListener("pointercancel", end);
+    }
 
     // Header label/sub, input placeholder come from config; set as text/attrs
     // (never via innerHTML) so client values can't inject markup.
@@ -230,6 +296,49 @@
     const input = panel.querySelector("#kb-chat-input");
     const send = panel.querySelector("#kb-chat-send");
     const history = [];
+
+    // Search scopes (assistant.scopes): the reader turns each declared group of
+    // search tools on or off in the settings row; the choice is kept in the
+    // prefs cookie. Shown only when the brain declares scopes.
+    const SCOPES = ((config.assistant && config.assistant.scopes) || []).filter((s) => s && s.id);
+    const scopeBtn = panel.querySelector("#kb-chat-scope");
+    const settings = panel.querySelector("#kb-chat-settings");
+    const prefs = readPrefs();
+    // An earlier bubble kept one scope id under "scope".
+    const kept = Array.isArray(prefs.scopes) ? prefs.scopes : (typeof prefs.scope === "string" ? [prefs.scope] : []);
+    let scopes = SCOPES.map((s) => s.id).filter((id) => kept.includes(id));
+    if (!scopes.length) scopes = SCOPES.map((s) => s.id);
+    const allScopes = () => scopes.length === SCOPES.length;
+    const scopeLabel = () => allScopes() ? "all"
+      : scopes.length === 1 ? (SCOPES.find((s) => s.id === scopes[0]).label || scopes[0])
+      : `${scopes.length} of ${SCOPES.length}`;
+    if (SCOPES.length) {
+      scopeBtn.hidden = false;
+      scopeBtn.textContent = scopeLabel();
+      for (const s of SCOPES) {
+        const label = document.createElement("label");
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.value = s.id;
+        box.checked = scopes.includes(s.id);
+        label.append(box, document.createTextNode(s.label || s.id));
+        settings.appendChild(label);
+      }
+      const boxes = [...settings.querySelectorAll("input")];
+      settings.addEventListener("change", (e) => {
+        // At least one group stays on.
+        if (!boxes.some((x) => x.checked)) e.target.checked = true;
+        scopes = boxes.filter((x) => x.checked).map((x) => x.value);
+        writePref("scopes", scopes);
+        scopeBtn.textContent = scopeLabel();
+      });
+      const showSettings = (open) => { settings.hidden = !open; scopeBtn.setAttribute("aria-expanded", String(open)); };
+      scopeBtn.addEventListener("click", () => {
+        showSettings(settings.hidden);
+        if (!settings.hidden) boxes[0].focus(); else input.focus();
+      });
+      settings.addEventListener("keydown", (e) => { if (e.key === "Escape") { showSettings(false); scopeBtn.focus(); } });
+    }
 
     const MODES = ["terse", "brief", "standard", "deep", "academic"];
     const modeBtn = panel.querySelector("#kb-chat-mode");
@@ -298,14 +407,56 @@
       return out.join("");
     }
 
+    // Follow new output only while the reader is at the bottom of the log; a
+    // reader who scrolled up to reread keeps their place while an answer streams.
+    let stick = true;
+    log.addEventListener("scroll", () => {
+      stick = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+    }, { passive: true });
+    const follow = () => { if (stick) log.scrollTop = log.scrollHeight; };
+
     function add(role, text, cls) {
       const div = document.createElement("div");
       div.className = `kb-msg ${role}${cls ? " " + cls : ""}`;
       if (role === "bot" && !cls) div.innerHTML = md(text);
       else div.textContent = text;
       log.appendChild(div);
-      log.scrollTop = log.scrollHeight;
+      follow();
       return div;
+    }
+
+    // Streaming text is buffered and painted at most once per animation frame.
+    // A paint re-renders the whole answer's markdown, so when one paint gets
+    // expensive (a long answer) paints are spaced out to keep typing responsive.
+    function liveText(el) {
+      let text = "", frame = 0, timer = 0, cost = 0, last = 0;
+      const paint = () => {
+        frame = 0;
+        const start = performance.now();
+        el.innerHTML = md(text);
+        cost = performance.now() - start;
+        last = start;
+        follow();
+      };
+      const cancel = () => {
+        clearTimeout(timer); cancelAnimationFrame(frame);
+        timer = 0; frame = 0;
+      };
+      return {
+        set(next) {
+          text = next;
+          if (frame || timer) return;
+          const wait = Math.max(0, cost * 4 - (performance.now() - last));
+          if (wait > 16) timer = setTimeout(() => { timer = 0; frame = requestAnimationFrame(paint); }, wait);
+          else frame = requestAnimationFrame(paint);
+        },
+        flush(next) {
+          cancel();
+          if (typeof next === "string") text = next;
+          paint();
+        },
+        cancel,
+      };
     }
 
     function addChips(actions) {
@@ -320,7 +471,7 @@
         wrap.appendChild(chip);
       }
       log.appendChild(wrap);
-      log.scrollTop = log.scrollHeight;
+      follow();
     }
 
     function addSources(sources) {
@@ -332,13 +483,20 @@
       wrap.appendChild(head);
       for (const s of sources) {
         const a = document.createElement("a");
-        a.textContent = s.title + " — " + s.path;
-        a.href = s.path.endsWith(".md") ? "/app/reader.html?f=" + encodeURIComponent(s.path) : "/" + s.path;
+        if (s.url) {
+          // A record outside the portal (worker.js externalSource), such as a ticket.
+          a.textContent = s.title;
+          a.href = s.url;
+          a.rel = "noopener";
+        } else {
+          a.textContent = s.title + " — " + s.path;
+          a.href = s.path.endsWith(".md") ? "/app/reader.html?f=" + encodeURIComponent(s.path) : "/" + s.path;
+        }
         a.target = "_blank";
         wrap.appendChild(a);
       }
       log.appendChild(wrap);
-      log.scrollTop = log.scrollHeight;
+      follow();
     }
 
     log.setAttribute('role', 'log'); log.setAttribute('aria-live', 'polite');
@@ -358,41 +516,145 @@
     });
     panel.querySelector("#kb-chat-close").addEventListener("click", () => panel.classList.remove("open"));
     panel.querySelector("#kb-chat-expand").addEventListener("click", () => {
+      panel.style.left = ""; panel.style.top = ""; panel.style.right = ""; panel.style.bottom = "";
       panel.classList.toggle("max");
       log.scrollTop = log.scrollHeight;
       input.focus();
     });
 
+    // One question at a time. While an answer runs, SEND becomes STOP; Enter is
+    // ignored rather than queued, and Enter that confirms an IME composition
+    // never submits.
+    let busy = false, controller = null, stopped = false;
+    const running = (on) => {
+      busy = on;
+      send.textContent = on ? "STOP" : "SEND";
+      send.type = on ? "button" : "submit";
+      log.setAttribute("aria-busy", on ? "true" : "false");
+    };
+    send.addEventListener("click", (e) => {
+      if (!busy || !controller) return;
+      // The abort settles before the click's default action runs, by which time
+      // this is a submit button again; without this the same click would send
+      // the draft in the input.
+      e.preventDefault();
+      stopped = true;
+      controller.abort();
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.isComposing || e.keyCode === 229)) e.preventDefault();
+    });
+
+    // POST the question; stream events to `onEvent`. Falls back to the JSON
+    // reply when the worker does not stream (an older engine or an error).
+    async function ask(onEvent, signal) {
+      const resp = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "text/event-stream" },
+        body: JSON.stringify(allScopes() ? { messages: history, mode } : { messages: history, mode, scopes }),
+        signal,
+      });
+      if (!(resp.headers.get("content-type") || "").includes("text/event-stream") || !resp.body) {
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) throw Object.assign(new Error(data.error || "HTTP " + resp.status), { server: true });
+        onEvent("final", data);
+        return;
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+        const parsed = sseParse(done ? buffer + "\n\n" : buffer);
+        buffer = parsed.rest;
+        for (const { event, data } of parsed.events) {
+          if (event === "error") throw Object.assign(new Error(data.error || "error"), { server: true });
+          onEvent(event, data);
+        }
+        if (done) return;
+      }
+    }
+
     panel.querySelector("#kb-chat-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const q = input.value.trim();
-      if (!q || send.disabled) return;
+      if (!q || busy) return;
       input.value = "";
+      stick = true;
       add("user", q);
       history.push({ role: "user", content: q });
-      send.disabled = true;
-      const pending = add("bot", "Searching the knowledge base…", "thinking");
+      running(true);
+      stopped = false;
+
+      const status = add("bot", "Searching the knowledge base…", "thinking");
+      let live = null, view = null, text = "", final = null;
+      const showStatus = (line) => {
+        status.textContent = line;
+        if (!status.isConnected) log.appendChild(status);
+        follow();
+      };
+      const onEvent = (event, data) => {
+        if (event === "status") showStatus(data.text || "Working…");
+        else if (event === "token") {
+          text += data.t || "";
+          if (!live) { status.remove(); live = add("bot", ""); view = liveText(live); }
+          view.set(text);
+        } else if (event === "turn") {
+          // Text before tool calls was narration, not the answer: the status line
+          // replaces it until the next turn writes.
+          if (live) { view.cancel(); live.remove(); live = null; view = null; }
+          text = "";
+          showStatus("Working…");
+        } else if (event === "final") final = data;
+      };
+
+      // Abort after 60s without a byte; the worker pings every 15s, so only a
+      // dead connection trips it.
+      let idle = 0;
+      const attempt = async () => {
+        controller = new AbortController();
+        const ctrl = controller;
+        const bump = () => { clearTimeout(idle); idle = setTimeout(() => ctrl.abort(), 60000); };
+        bump();
+        try { await ask((event, data) => { bump(); onEvent(event, data); }, ctrl.signal); }
+        finally { clearTimeout(idle); }
+      };
+
       try {
-        const resp = await fetch("/api/chat", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ messages: history, mode }),
-        });
-        const data = await resp.json();
-        pending.remove();
-        if (!resp.ok || data.error) {
-          add("bot", "Error: " + (data.error || resp.status));
-        } else {
-          add("bot", data.reply);
-          addSources(data.sources);
-          addChips(data.actions);
-          history.push({ role: "assistant", content: data.reply });
+        try { await attempt(); }
+        catch (err) {
+          // One retry, only when nothing arrived, the reader did not stop it and
+          // the server did not refuse it. The first request is already over, so
+          // an answer is never doubled.
+          if (text || final || stopped || err.server) throw err;
+          await new Promise((r) => setTimeout(r, 1000));
+          if (stopped) throw err;
+          await attempt();
         }
+        status.remove();
+        const reply = (final && final.reply) || text;
+        if (reply) {
+          if (!live) { live = add("bot", ""); view = liveText(live); }
+          view.flush(reply);
+          history.push({ role: "assistant", content: reply });
+        } else {
+          add("bot", "I could not produce an answer — try rephrasing.");
+          history.pop();
+        }
+        if (final) { addSources(final.sources); addChips(final.actions); }
       } catch (err) {
-        pending.remove();
-        add("bot", "Network error — try again.");
+        status.remove();
+        if (view) view.flush(text);
+        if (text) history.push({ role: "assistant", content: text });
+        else history.pop();
+        if (stopped) add("bot", "Stopped.", "note");
+        else if (text) add("bot", "The connection dropped mid-answer. Send it again for the full reply.", "note");
+        else if (err.server) add("bot", "Error: " + err.message, "note");
+        else add("bot", "Network error — that took too long or the connection dropped. Please send it again.", "note");
       } finally {
-        send.disabled = false;
+        controller = null;
+        running(false);
         input.focus();
       }
     });

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell-node-v1.schema.json",
+  "title": "Node descriptor",
+  "description": "node.json: the descriptor of an importable node, vendored under nodes/<name>/ or served by a remote (#592). It names, by plain relative path inside the node, the signed well manifest, the ontology overlay, the enrollment and the publication feed pages. A node that serves incremental changes also names its `changes` directory and its `head` revision. Read and written by scripts/node_source.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "manifest", "overlay", "enrollment"],
+  "properties": {
+    "format": {"const": "mimwell-node/v1"},
+    "manifest": {"$ref": "#/$defs/path", "description": "The node's signed well manifest (mimwell-well-manifest/v1)."},
+    "overlay": {"$ref": "#/$defs/path", "description": "The node's ontology overlay."},
+    "enrollment": {"$ref": "#/$defs/path", "description": "The signed enrollment the feed is pinned under."},
+    "pages": {"type": "array", "minItems": 1, "maxItems": 1000, "items": {"$ref": "#/$defs/path"}, "description": "The whole feed, as publication-feed pages (publication-feed.schema.json), in order."},
+    "changes": {"$ref": "#/$defs/path", "description": "The directory holding changes/<cursor>.json documents (mimwell-node-changes-v1.schema.json)."},
+    "head": {"$ref": "#/$defs/segment", "description": "The revision write_changes last served; a cursor equal to it is up to date."}
+  },
+  "$defs": {
+    "segment": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+    "path": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*$", "description": "Plain relative path inside the node: segments only, no '..', no scheme."}
+  }
+}

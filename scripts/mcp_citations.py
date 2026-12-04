@@ -12,6 +12,7 @@ import html
 import json
 from pathlib import Path
 import re
+import kind_map
 from collections.abc import Mapping
 from urllib.parse import urlencode, urlsplit
 
@@ -186,8 +187,7 @@ def _document_binding(view, path, title, pointer, origin, commit, *, text, obser
 def _schema_projection(view, kind):
     if not isinstance(kind, dict) or not isinstance(kind.get("id"), str):
         return None
-    node_kinds = kind.get("node") if isinstance(kind.get("node"), list) else [kind.get("node")]
-    node_kinds = [value for value in node_kinds if isinstance(value, str)]
+    node_kinds = kind_map.declared_node_kinds(kind)
     counts = {}
     for node in view.nodes:
         if isinstance(node.get("kind"), str):

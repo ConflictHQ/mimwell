@@ -1,13 +1,13 @@
 # Portal container
 
-One image that serves a brain on a container host such as Astrolift:
+One image that serves a knowledge well on a container host such as Astrolift:
 
 | Path | Served by | What |
 |---|---|---|
-| `/` and every published file | nginx proxies to the Python access gate | the brain's published asset set (`_site/`), scoped per request using the same access rules as the Worker |
+| `/` and every published file | nginx proxies to the Python access gate | the knowledge well's published asset set (`_site/`), scoped per request using the same access rules as the Worker |
 | `/health` | nginx | `ok`, for the platform's health check; up only once `/mcp` is |
 | `/.well-known/mimwell.json` | nginx proxies to the Python host | versioned public deployment facts; unknown values stay null; no native inventory |
-| `/mcp` | nginx, then gunicorn on loopback | the brain as an MCP server (`scripts/brain_mcp.py`, #459) |
+| `/mcp` | nginx, then gunicorn on loopback | the knowledge well as an MCP server (`scripts/brain_mcp.py`, #459) |
 | `/apps[/<app-id>]`, `/brain/{record,revision,context,records/<kind>}` | nginx, then the optional third gunicorn worker on loopback | the native App host, only when the operator enables `BRAIN_PORTAL_NATIVE_APPS=1` with the complete private host configuration |
 | `/.well-known/mimwell/native-record` | nginx proxies to the Python host | one current native record as escaped HTML, only when the separate reader is explicitly enabled |
 | `/api/*` | nginx | `503`: chat (`/api/chat`) is a Cloudflare Worker feature |
@@ -60,9 +60,9 @@ of the build context.
 
 The optional `engine.brain-mcp-service` catalog package records file ownership and
 planning dependencies; it does not assemble a component-only build tree. The
-canonical build context is the complete installed template at the brain root.
+canonical build context is the complete installed template at the knowledge well root.
 `scripts/init.py` copies that complete template, while recipe selection only stamps
-the selected brain configuration. The Dockerfile copies the full source tree,
+the selected knowledge well configuration. The Dockerfile copies the full source tree,
 scripts and schemas, so a tree containing only the package's listed files is not a
 supported image build context. The source checkout's `.git` is excluded and is not
 image provenance: the build stage creates a synthetic Git index from the context
@@ -122,22 +122,22 @@ By default the HTTP server exposes only read tools. `propose_change` is availabl
 only when an operator explicitly enables it and configures its private native
 operations host.
 
-For legacy file brains, verified HTTP token identities or the local stdio host map
-are required. An operator may select `BRAIN_MCP_PUBLIC_ONLY=true` for a legacy brain
+For legacy file knowledge wells, verified HTTP token identities or the local stdio host map
+are required. An operator may select `BRAIN_MCP_PUBLIC_ONLY=true` for a legacy knowledge well
 whose complete published projection is intentionally public. This setting is refused
 when a native authority is adopted. With a native authority, the server requires a
 private, authority-bound identity map and checks each compiled record against the
 live native record policy before returning it. Documents without a native record
 binding are withheld. Native metric execution also checks the metric's live policy.
 
-For ordinary file-brain access, the brain's own `access` rules from
+For ordinary file knowledge well access, the knowledge well's own `access` rules from
 `client.config.json` decide what each caller gets, exactly as the Worker decides it
 (`scripts/access_gate.py` is the Python twin of `access.js`; a parity test holds them
 together). A Worker tool withheld from non-owners by `access.restricted_tools`
 (`search_graph`, `search_knowledge`, `read_doc`) also withholds the MCP tool that
 serves the same data, and the MCP tool names can be restricted themselves. Record
 rules composed in a local Worker entry (`extensions/_internal/worker.js`) are Worker
-code; this endpoint cannot apply them, so a brain that depends on them should not
+code; this endpoint cannot apply them, so a knowledge well that depends on them should not
 serve those records from this container. An authority read live goes through the
 context service, not the compiled asset set.
 
@@ -148,7 +148,7 @@ newline-delimited JSON-RPC message per line and writes protocol responses only t
 stdout. Logs and startup errors go to stderr. The process obtains its OS UID from
 the host; no MCP argument or environment variable can choose the caller.
 
-Unless explicit public-only mode is selected for a legacy brain, the UID must map
+Unless explicit public-only mode is selected for a legacy knowledge well, the UID must map
 to an identity in the operator-owned, mode-0600 file
 `BRAIN_OPERATIONS_ROOT/_internal/mcp-identities.json` (the `_internal` directory
 must be owner-only). The file has this shape:
@@ -210,7 +210,7 @@ bounded, `no-store`, and sent with a restrictive content security policy.
 |---|---|---|
 | `BRAIN_MCP_JWKS_URL` | unset | the install's JWKS, e.g. `https://<install>/api/brains/v1/jwks.json` (https; plain http only to a loopback host) |
 | `BRAIN_MCP_ISSUER` | unset | the tokens' `iss`: the install's URL |
-| `BRAIN_MCP_AUDIENCE` | unset | the tokens' `aud`: this brain's Astrolift app id |
+| `BRAIN_MCP_AUDIENCE` | unset | the tokens' `aud`: this knowledge well's Astrolift app id |
 | `BRAIN_MCP_TYPED_PRINCIPALS` | `false` | explicit opt-in to consume signed contract-1 GUID read principals |
 | `BRAIN_MCP_EXPECTED_ORG_GUID` | unset | exact canonical organization GUID required when typed-principal opt-in is enabled |
 | `BRAIN_MCP_TOKEN_HEADER` | `X-Astrolift-Brain-Token` | the header the token travels in |
@@ -224,14 +224,14 @@ bounded, `no-store`, and sent with a restrictive content security policy.
 | `BRAIN_NATIVE_RECORD_IDENTITY_SOURCE` | `off` | `off`, `token`, or `edge`; independently enables the single-record native HTML route |
 | `BRAIN_NATIVE_RECORD_EDGE_SECRET` | unset | required in native-record `edge` mode; host-configured assertion value for `X-Portal-Auth-Assertion` |
 
-With the three verification settings, every request needs a valid Astrolift brain
+With the three verification settings, every request needs a valid Astrolift knowledge well
 read token (ES256, the install's key, `iss`, `aud`, unexpired, scope `brain:read`),
 and, by default, the token's `email` is the identity the access rules see; an
 app's token has none and reads as a reader. Missing or invalid: `401`. Keys
 unreachable: `503`,
 retried after 30 seconds. Setting only some of the three refuses to start.
 
-Typed read principals stay disabled by default. To enable them for one brain,
+Typed read principals stay disabled by default. To enable them for one knowledge well,
 set `BRAIN_MCP_TYPED_PRINCIPALS=true` and its exact
 `BRAIN_MCP_EXPECTED_ORG_GUID`. The consumer then accepts only signed `contract`
 `"1"` claims with `sub_kind`, matching `org`, and canonical lower-case GUIDs in
@@ -246,13 +246,13 @@ unchanged, and workload/app tokens do not become native actors through an
 optional email claim.
 
 With none of them, `/mcp` refuses requests unless `BRAIN_MCP_PUBLIC_ONLY=true` is
-explicitly set for a legacy file brain. A reverse proxy that authenticates callers
+explicitly set for a legacy file knowledge well. A reverse proxy that authenticates callers
 must configure token verification here or use a separate trusted adapter; a forwarded
 email header is not accepted as MCP identity.
 
 Static files are checked per request by the Python host. The default static
 identity is anonymous; client supplied email headers are ignored. Set
-`BRAIN_STATIC_IDENTITY_SOURCE=token` to use the same verified brain token as MCP.
+`BRAIN_STATIC_IDENTITY_SOURCE=token` to use the same verified knowledge well token as MCP.
 For an authenticated reverse proxy that supplies an email instead, explicitly
 set `BRAIN_STATIC_IDENTITY_SOURCE=edge` and `BRAIN_STATIC_EDGE_SECRET`. The
 proxy must remove any incoming `X-Auth-Request-Email` and
@@ -283,8 +283,8 @@ endpoint logs no request data.
 
 ## Sizing
 
-About 40 MiB at rest for a small brain. Records are read and indexed once at
-start; a 20,000-record brain (a 10 MB `app/brain.json`) used about 250 MiB, answered
+About 40 MiB at rest for a small knowledge well. Records are read and indexed once at
+start; a 20,000-record knowledge well (a 10 MB `app/brain.json`) used about 250 MiB, answered
 `initialize` and `read_record` in milliseconds and a search in about 300 ms. Give
-the workload room for its brain: the 64 MiB a static nginx portal needs is not
+the workload room for its knowledge well: the 64 MiB a static nginx portal needs is not
 enough.

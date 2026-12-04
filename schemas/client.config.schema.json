@@ -16,6 +16,42 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Which engine runtime builds, serves and federates this well (#578). Absent means the Python engine in scripts/. A non-python runtime is a prebuilt release artifact: `release` pins its version and the sha256 of the binary for each platform, and the make targets refuse to run a binary that is missing or does not match. See docs/primitives/choosing-a-runtime.md.",
+      "properties": {
+        "runtime": {
+          "type": "string",
+          "enum": ["python", "typescript", "go", "rust"],
+          "default": "python",
+          "description": "The engine runtime. `make brain`, `make pack` and `make manifest` dispatch to it."
+        },
+        "release": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "sha256"],
+          "description": "The pinned release of a non-python runtime. Required when `runtime` is not python.",
+          "properties": {
+            "version": {"type": "string", "minLength": 1, "description": "The release version, used in the install path of the binary."},
+            "stages": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"enum": ["knowledge-pack", "well-manifest"]},
+              "description": "Additional build stages supported by the pinned release, copied from its engine-release metadata."
+            },
+            "sha256": {
+              "type": "object",
+              "minProperties": 1,
+              "description": "Hex sha256 of the runtime artifact: for rust and go keyed by platform as the release names it (`linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`); for typescript the npm package under `npm`.",
+              "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+            }
+          }
+        }
+      },
+      "if": {"required": ["runtime"], "properties": {"runtime": {"enum": ["typescript", "go", "rust"]}}},
+      "then": {"required": ["release"]}
+    },
     "$comment": {
       "type": "string"
     },
@@ -85,6 +121,11 @@
         },
         "inputPlaceholder": {
           "type": "string"
+        },
+        "stylesheet": {
+          "type": "string",
+          "pattern": "^/(?![/\\\\])[^\"<>\\s]*\\.css$",
+          "description": "Optional same-origin path of an engagement-owned stylesheet the worker appends to every page head, after the page's own styles."
         },
         "heroMark": {
           "type": "string",
@@ -181,6 +222,20 @@
           "items": {
             "type": "string"
           }
+        },
+        "scopes": {
+          "$comment": "Named groups of chat search tools a reader can narrow a conversation to from the bubble. Tools in no scope stay available. Absent = no scope control.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "tools"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+              "label": {"type": "string"},
+              "tools": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+            }
+          }
         }
       }
     },
@@ -197,6 +252,18 @@
             "light",
             "dark"
           ]
+        },
+        "modes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "light",
+              "dark"
+            ]
+          }
         }
       }
     },
@@ -318,6 +385,56 @@
             ]
           },
           "description": "Record types to mirror. Defaults to both."
+        },
+        "content": {
+          "type": "string",
+          "enum": [
+            "metadata",
+            "full"
+          ],
+          "description": "`metadata` (the default) stores no bodies and counts comments; `full` also stores each issue's and pull request's body and conversation comments. Changing it rebuilds the mirror."
+        },
+        "marking": {
+          "type": "string",
+          "enum": [
+            "public",
+            "internal",
+            "confidential",
+            "client-restricted"
+          ],
+          "description": "Record-level marking the `github` adapter puts on every record it projects (docs/primitives/typed-properties-markings.md). Readers below it see only id and kind; grant levels with access.clearance."
+        },
+        "markings": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Per-record markings by repository (`owner/name`) or label. A record takes the most restrictive of `marking`, its repository's and each of its labels' levels.",
+          "properties": {
+            "repos": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$"
+              },
+              "additionalProperties": {
+                "enum": [
+                  "public",
+                  "internal",
+                  "confidential",
+                  "client-restricted"
+                ]
+              }
+            },
+            "labels": {
+              "type": "object",
+              "additionalProperties": {
+                "enum": [
+                  "public",
+                  "internal",
+                  "confidential",
+                  "client-restricted"
+                ]
+              }
+            }
+          }
         }
       }
     },
@@ -547,6 +664,30 @@
             "pr"
           ]
         },
+        "ontology": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "How ontology changes proposed through the authoring layer are committed and reviewed. Absent keys take the defaults: an operator commits, directly to the branch.",
+          "properties": {
+            "commit": {
+              "type": "string",
+              "enum": ["operator", "auto"],
+              "default": "operator",
+              "description": "Who commits an accepted ontology change: `operator` (a person runs the commit) or `auto` (the authoring layer commits it)."
+            },
+            "review": {
+              "type": "string",
+              "enum": ["direct", "pr"],
+              "default": "direct",
+              "description": "Where an ontology change lands: `direct` on the authoring branch, or `pr` as a pull request for review."
+            },
+            "github_logins": {
+              "type": "object",
+              "description": "With review `pr` (#570): GitHub login to policy reviewer principal. A review by an unmapped login is ignored.",
+              "additionalProperties": {"type": "string", "minLength": 1}
+            }
+          }
+        },
         "branch": {
           "type": "string"
         },
@@ -598,6 +739,7 @@
     "brain": {
       "type": "object",
       "additionalProperties": false,
+      "allOf": [{"not": {"required": ["authority", "collectionAuthority"]}}],
       "properties": {
         "$comment": {
           "type": "string"
@@ -637,7 +779,8 @@
             "json",
             "sqlite",
             "both",
-            "d1"
+            "d1",
+            "postgres"
           ]
         },
         "graduate_at_nodes": {
@@ -761,6 +904,58 @@
               ]
             }
           }
+        },
+        "collectionAuthority": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "store",
+            "binding",
+            "principalsByUid",
+            "operatorUids",
+            "collections"
+          ],
+          "properties": {
+            "store": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The adopted contract's authority store id; its connection comes from the matching `brain.stores[].dsn`. A sqlite or files store resolves to a path under _internal/."
+            },
+            "binding": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "principalsByUid": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "operatorUids": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              }
+            },
+            "format": {
+              "const": "studio-collection-authority/v1"
+            },
+            "collections": {
+              "type": "object",
+              "minProperties": 2,
+              "maxProperties": 2,
+              "additionalProperties": {
+                "enum": [
+                  "studio.app",
+                  "studio.component"
+                ]
+              }
+            }
+          },
+          "description": "Explicit private App/component authority beside the files-cell brain. Never selects global readers or grants permissions."
         },
         "sourceAdapters": {
           "type": "array",
@@ -926,12 +1121,16 @@
       }
     },
     "access": {
-      "$comment": "Identity-aware read scoping (#53), enforced by access.js + worker.js on an Access-authenticated host. OPTIONAL and OFF by default: with no `access` key the engine serves exactly what it always did. Model: a DENYLIST of path globs (`restricted`) that only `owners` may read, plus per-entry `owners` when one restricted set has its own readers. An owner spec is either a full email (exact match) or a bare local-part, which matches that local-part at ANY domain \u2014 prefer full addresses. Matching is normalized first (percent-encoding, backslashes, `.`/`..` segments, `_site/` mirror) then matched case-insensitively; a rule that names a directory covers everything beneath it, `*` stays inside a segment and `**` crosses segments. Overlapping rules only narrow: a reader must be granted by EVERY rule that matches the path. FAIL CLOSED \u2014 a block this engine cannot parse puts it in lockdown (nobody is an owner, everything is restricted), and a restricted path with no owner able to read it is denied to everyone rather than opened. Enforced at every choke point: static asset serving, per-user filtering of the served compiled artifacts (knowledge-pack items AND its #49 link graph; brain nodes, data.path and `references` edges), the chat agent's tool results, read_doc, and the served client.config.json (the access block itself is never shipped to a browser). `restricted_tools` withholds a whole tool from non-owners for output that is aggregate or entity-led and so cannot be path-redacted. LEGACY ALIASES: `admins` (= owners) and `owner_only` / `privateDocs` (= restricted) are accepted so an existing fork's config validates and runs unchanged; new engagements use `owners` + `restricted`.",
+      "$comment": "Identity-aware read scoping (#53), enforced by access.js + worker.js on an Access-authenticated host. CLOSED by default (#637): with no `access` key, or null, every reader is denied; a well that is meant to be public says so with `\"open\": true`. Model: a DENYLIST of path globs (`restricted`) that only `owners` may read, plus per-entry `owners` when one restricted set has its own readers. An owner spec is either a full email (exact match) or a bare local-part, which matches that local-part at ANY domain \u2014 prefer full addresses. Matching is normalized first (percent-encoding, backslashes, `.`/`..` segments, `_site/` mirror) then matched case-insensitively; a rule that names a directory covers everything beneath it, `*` stays inside a segment and `**` crosses segments. Overlapping rules only narrow: a reader must be granted by EVERY rule that matches the path. FAIL CLOSED \u2014 a block this engine cannot parse puts it in lockdown (nobody is an owner, everything is restricted), and a restricted path with no owner able to read it is denied to everyone rather than opened. Enforced at every choke point: static asset serving, per-user filtering of the served compiled artifacts (knowledge-pack items AND its #49 link graph; brain nodes, data.path and `references` edges), the chat agent's tool results, read_doc, and the served client.config.json (the access block itself is never shipped to a browser). `restricted_tools` withholds a whole tool from non-owners for output that is aggregate or entity-led and so cannot be path-redacted. LEGACY ALIASES: `admins` (= owners) and `owner_only` / `privateDocs` (= restricted) are accepted so an existing fork's config validates and runs unchanged; new engagements use `owners` + `restricted`.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "$comment": {
           "type": "string"
+        },
+        "open": {
+          "$comment": "Explicit open declaration (#637). `{\"open\": true}` alone publishes the well to every reader; it cannot be combined with other access keys. With no `access` block (or null) the well is CLOSED to every reader.",
+          "const": true
         },
         "owners": {
           "$comment": "Full emails, or bare local-parts to match that local-part at any domain.",
@@ -984,6 +1183,44 @@
           "items": {
             "type": "string",
             "minLength": 1
+          }
+        },
+        "clearance": {
+          "$comment": "Property-marking clearance (#636, #588). Maps each of the four marking levels to the readers granted it; readers are written as `owners` entries are (a full email, a bare local-part, `person:`/`oidc:` specs or typed principals). A reader gets the highest level naming them and `public` when none does. Unknown levels and malformed entries lock the gate down. Cannot be combined with `open`.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "$comment": {
+              "type": "string"
+            },
+            "public": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "internal": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "confidential": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "client-restricted": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
           }
         }
       }
@@ -1069,9 +1306,19 @@
               },
               "recursive": {
                 "type": "boolean"
+              },
+              "adapter": {
+                "type": "string",
+                "enum": ["docs", "wiki", "memory"],
+                "description": "Brain adapter that compiles this directory's markdown. Defaults to the directory's final path segment, so knowledge/docs selects docs. Path \".\" selects the brain root, non-recursively."
               }
             }
           }
+        },
+        "exclude": {
+          "$comment": "Repo-relative paths under knowledge.sources left out of the corpus: search, brain, docs manifest, asset index and coverage gates. `dir/` excludes a subtree; anything else is a glob over the whole path. skipNames still drops files by name.",
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
         },
         "skipNames": {
           "type": "array",
@@ -1274,6 +1521,7 @@
               },
               "audience": {"type": "array", "minItems": 1, "items": {"type": "string"}},
               "expires": {"type": ["string", "null"], "description": "Optional. No expiry unless set; past it the parent keeps what it holds and pauses intake until renewed."},
+              "ceiling": {"enum": ["public", "internal", "confidential", "client-restricted"], "description": "Optional (#606). The highest marking level this enrollment releases to the parent, one of the four marking levels, least to most restrictive. Absent means public only. Part of the signed body: adding or removing it after signing fails verification."},
               "withdrawn": {"type": "boolean"},
               "issued": {"type": "string"},
               "signature": {
@@ -1348,6 +1596,42 @@
         }
       }
     },
+    "x-instance": {
+      "type": "object",
+      "description": "The instance's own key area (#577). Whatever an instance needs to keep in client.config.json that the engine does not define goes here, so it never has to edit this pinned schema. The engine never reads, validates or interprets the contents beyond requiring an object, and template updates leave it alone.",
+      "additionalProperties": true
+    },
+    "models": {
+      "type": "object",
+      "description": "Models a model-assisted step may call, keyed by model id (#597). Each carries a clearance ceiling: the engine refuses to send anything marked above it and audits every send (scripts/model_clearance.py).",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["endpoint", "credential_env", "clearance"],
+        "properties": {
+          "endpoint": {"type": "string", "minLength": 1, "description": "The model's HTTPS endpoint."},
+          "credential_env": {"type": "string", "minLength": 1, "description": "The NAME of the environment variable holding the credential; the value is read only when a request is made and is never stored in config."},
+          "clearance": {"type": "string", "enum": ["public", "internal", "confidential", "client-restricted"], "description": "The highest marking this model may see."}
+        }
+      }
+    },
+    "intake": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Options for the source intake pipeline (#775).",
+      "properties": {
+        "vaultize": {"type": "boolean", "default": false, "description": "When true, source extraction moves secret-shaped values in the extracted text into vault objects and leaves `vault:<id>` references (scripts/intake_secrets.py). Off by default. The extracting principal must hold the vault capability and WELL_VAULT_KEY must be set, or extraction is refused and nothing is accepted."}
+      }
+    },
+    "legal_extraction": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Opt-in LLM-assisted extraction of contract summaries from prose (#597, scripts/legal_extract_llm.py). Off unless `enabled` is true. The draft it writes is marked unreviewed; the importer still takes only reviewed summaries.",
+      "properties": {
+        "enabled": {"type": "boolean", "default": false, "description": "Switches extraction on."},
+        "model": {"type": "string", "minLength": 1, "description": "The id of a model configured under `models`."}
+      }
+    },
     "portal": {
       "type": "object",
       "additionalProperties": false,
@@ -1371,17 +1655,8 @@
         },
         "template": {
           "type": "string",
-          "enum": [
-            "auto",
-            "engagement",
-            "company",
-            "topic",
-            "personal",
-            "wiki",
-            "catalog",
-            "federation",
-            "console"
-          ]
+          "pattern": "^[a-z][a-z0-9-]*$",
+          "description": "`auto`, a shipped template id, or the id of a template the instance adds to app/portal-templates.json (#577 item 4)."
         },
         "experience": {
           "oneOf": [

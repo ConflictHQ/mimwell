@@ -1,0 +1,19 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "inventory-export.schema.json",
+ "title": "Inventory export rows",
+ "description": "The generic system-of-record export shape scripts/operations-pack-import.py reads for ops.inventory-item (--inventory) (#607). A file is a JSON array of rows, a page `{\"data\": [...]}` or `{\"results\": [...]}`, or a CSV whose header row names these columns (a cell is text: quantity is an integer, unit_cost a decimal, an empty cell a missing value). Unknown columns are ignored. The file is the complete set of rows to keep: a row missing from a later export is deleted.",
+ "type": "array",
+ "items": {
+  "type": "object",
+  "required": ["id", "name"],
+  "properties": {
+   "id": {"type": ["string", "integer"], "description": "Primary key in the source system; stored as the record id inventory-<id>."},
+   "name": {"type": "string", "minLength": 1},
+   "sku": {"type": ["string", "null"]},
+   "quantity": {"type": ["integer", "null"], "minimum": 0},
+   "unit_cost": {"type": ["number", "null"], "description": "Money per unit. Marked confidential."},
+   "location": {"type": ["string", "null"], "description": "The id of the ops.location record that holds the item, as authored in app/operations.json. An empty cell, or an id no location record has, gives no link. Several ids may be separated by `;`."}
+  }
+ }
+}

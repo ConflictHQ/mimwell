@@ -77,6 +77,9 @@
             "type": "string",
             "minLength": 1
           },
+          "data": {
+            "type": "object"
+          },
           "audience": {
             "type": "string",
             "minLength": 1

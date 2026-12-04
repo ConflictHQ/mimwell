@@ -1,0 +1,1517 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/knowledge-operation/v21",
+  "title": "Native branch workspace creation, metadata page or committed source view",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "authority",
+    "operation",
+    "contract",
+    "authorization",
+    "state",
+    "native",
+    "nativeSha256",
+    "nativeWire",
+    "requestWire",
+    "requestSha256"
+  ],
+  "properties": {
+    "format": {
+      "const": "knowledge-operation/v21"
+    },
+    "authority": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "operation": {
+      "enum": [
+        "ontology.branch.list",
+        "ontology.branch.create",
+        "ontology.branch.inspect",
+        "ontology.source.inspect",
+        "ontology.source.prepare",
+        "ontology.source.save",
+        "ontology.source.save-new",
+        "ontology.source.recover",
+        "ontology.proposal.create",
+        "ontology.branch.records",
+        "ontology.proposal.comment",
+        "ontology.branch.rebase.status",
+        "ontology.branch.rebase.apply"
+      ]
+    },
+    "contract": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the pinned governance policy used by the native host."
+    },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "principal",
+        "evaluatedAt",
+        "revalidatedAt"
+      ],
+      "properties": {
+        "principal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "evaluatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "revalidatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "state": {
+      "const": "completed"
+    },
+    "native": {
+      "oneOf": [
+        {"$ref": "knowledge-operation-v16.schema.json#/properties/native/oneOf/2"},
+        {
+          "$ref": "#/$defs/branchRecords"
+        },
+        {
+          "$ref": "#/$defs/created"
+        },
+        {
+          "$ref": "#/$defs/listing"
+        },
+        {
+          "$ref": "#/$defs/sourceView"
+        },
+        {
+          "$ref": "#/$defs/sourceDraft"
+        },
+        {
+          "$ref": "#/$defs/sourceSaved"
+        },
+        {
+          "$ref": "#/$defs/sourceCreated"
+        },
+        {
+          "$ref": "#/$defs/sourceRecovery"
+        },
+        {
+          "$ref": "#/$defs/proposalCreated"
+        },
+        {
+          "$ref": "#/$defs/branchRebase"
+        }
+      ]
+    },
+    "nativeSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nativeWire": {
+      "type": "string"
+    },
+    "requestWire": {
+      "type": "string"
+    },
+    "requestSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "$defs": {
+    "branchRecords": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "branch",
+        "mainCommit",
+        "branchCommit",
+        "policySha256",
+        "state",
+        "collection",
+        "collections",
+        "rows",
+        "nextCursor",
+        "asOf"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-records/v1"
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
+        },
+        "mainCommit": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$"
+        },
+        "branchCommit": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$"
+        },
+        "policySha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "state": {
+          "enum": [
+            "ready",
+            "no-authority"
+          ]
+        },
+        "collection": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "collections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "kind",
+              "title"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "kind": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "title": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 25,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "record",
+              "revision",
+              "title",
+              "data",
+              "validation",
+                "finding",
+              "relations"
+            ],
+            "properties": {
+              "record": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "revision": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "title": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "data": {
+                "type": "object"
+              },
+              "validation": {
+                "enum": [
+                  "valid",
+                  "invalid",
+                  "limited"
+                ]
+              },
+              "finding": {
+                "type": ["string", "null"],
+                "maxLength": 500
+              },
+              "relations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "target"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2000
+                    },
+                    "target": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2000
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "nextCursor": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "basisSha256",
+                "after",
+                "asOf"
+              ],
+              "properties": {
+                "basisSha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "after": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                },
+                "asOf": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "asOf": {
+          "oneOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "kindEditing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "kinds"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-kind-source-editing/v1"
+        },
+        "kinds": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title",
+              "ownerLayer",
+              "ownerIndex",
+              "identityConvention",
+              "fieldWires",
+              "targets",
+              "deprecatedWire"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ownerLayer": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ownerIndex": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "identityConvention": {
+                "type": "string",
+                "minLength": 1
+              },
+              "fieldWires": {
+                "type": "object",
+                "propertyNames": {
+                  "enum": [
+                    "adapter",
+                    "artifact",
+                    "class",
+                    "clock",
+                    "description",
+                    "durability",
+                    "idPrefixes",
+                    "marking",
+                    "markings",
+                    "mutability",
+                    "node",
+                    "outcome",
+                    "page",
+                    "payloadSchema",
+                    "properties",
+                    "source",
+                    "storage",
+                    "title"
+                  ]
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1048576
+                }
+              },
+              "targets": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "layer",
+                    "mode",
+                    "fields",
+                    "supportedChanges",
+                    "fieldWires"
+                  ],
+                  "properties": {
+                    "layer": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "mode": {
+                      "enum": [
+                        "declaration",
+                        "overlay"
+                      ]
+                    },
+                    "fields": {
+                      "type": "array",
+                      "uniqueItems": true,
+                      "items": {
+                        "enum": [
+                          "adapter",
+                          "artifact",
+                          "class",
+                          "clock",
+                          "description",
+                          "durability",
+                          "idPrefixes",
+                          "marking",
+                          "markings",
+                          "mutability",
+                          "node",
+                          "outcome",
+                          "page",
+                          "payloadSchema",
+                          "properties",
+                          "source",
+                          "storage",
+                          "title"
+                        ]
+                      }
+                    },
+                    "supportedChanges": {
+                      "type": "array",
+                      "uniqueItems": true,
+                      "items": {
+                        "enum": [
+                          "patch-kind",
+                          "deprecate-kind"
+                        ]
+                      }
+                    },
+                    "fieldWires": {
+                      "type": "object",
+                      "propertyNames": {
+                        "enum": [
+                          "adapter",
+                          "artifact",
+                          "class",
+                          "clock",
+                          "description",
+                          "durability",
+                          "idPrefixes",
+                          "marking",
+                          "markings",
+                          "mutability",
+                          "node",
+                          "outcome",
+                          "page",
+                          "payloadSchema",
+                          "properties",
+                          "source",
+                          "storage",
+                          "title"
+                        ]
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1048576
+                      }
+                    }
+                  }
+                }
+              },
+              "deprecatedWire": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "wellId",
+        "branchId",
+        "branchRef",
+        "baseRef",
+        "baseCommit",
+        "creationCommit",
+        "title",
+        "description",
+        "createdBy",
+        "createdAt",
+        "gitIdentity"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-branch-metadata/v1"
+        },
+        "wellId": {
+          "type": "string",
+          "pattern": "^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "branchId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "branchRef": {
+          "type": "string",
+          "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+          "maxLength": 211
+        },
+        "baseRef": {
+          "const": "refs/heads/main"
+        },
+        "baseCommit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "creationCommit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "gitIdentity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "email"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "email": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 254
+            }
+          }
+        }
+      }
+    },
+    "inspection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "branch",
+        "commit",
+        "state",
+        "metadata"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-inspection/v1"
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+          "maxLength": 211
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "state": {
+          "enum": [
+            "main",
+            "managed",
+            "unmanaged"
+          ]
+        },
+        "metadata": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/metadata"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.proposal.comment"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "native": {
+            "$ref": "knowledge-operation-v16.schema.json#/properties/native/oneOf/2"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.branch.records"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "native": {
+            "$ref": "#/$defs/branchRecords"
+          }
+        }
+      }
+    },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "managed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "metadata": {
+                "$ref": "#/$defs/metadata"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "metadata": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "created": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "branch",
+        "commit",
+        "metadata",
+        "metadataSha256"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-created/v1"
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+          "maxLength": 211
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "metadata": {
+          "$ref": "#/$defs/metadata"
+        },
+        "metadataSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "listing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "branches",
+        "nextCursor"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-list/v1"
+        },
+        "branches": {
+          "type": "array",
+          "maxItems": 201,
+          "items": {
+            "$ref": "#/$defs/inspection"
+          }
+        },
+        "nextCursor": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+              "maxLength": 211
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "sourceView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "branch",
+        "mainBasis",
+        "sources",
+        "authorization"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-source-view/v1"
+        },
+        "branch": {
+          "$ref": "#/$defs/inspection"
+        },
+        "mainBasis": {
+          "type": "object"
+        },
+        "sources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "basis",
+            "ontologyBinding",
+            "ontologyWire",
+            "classes",
+            "idConventions",
+            "layers"
+          ],
+          "properties": {
+            "basis": {
+              "type": "object"
+            },
+            "ontologyBinding": {
+              "type": "object"
+            },
+            "ontologyWire": {
+              "type": "string"
+            },
+            "classes": {
+              "type": "object"
+            },
+            "idConventions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "layers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "path",
+                  "revision",
+                  "sourceSha256",
+                  "sourceWire"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "revision": {
+                    "type": "string"
+                  },
+                  "sourceSha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "sourceWire": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "kindEditing": {
+              "$ref": "#/$defs/kindEditing"
+            }
+          }
+        },
+        "authorization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "policy",
+            "layers",
+            "approval",
+            "adopted"
+          ],
+          "properties": {
+            "policy": {
+              "type": "object"
+            },
+            "layers": {
+              "type": "object"
+            },
+            "approval": {
+              "type": "null"
+            },
+            "adopted": {
+              "const": false
+            }
+          }
+        },
+        "capabilities": {
+          "$ref": "#/$defs/sourceCapabilities"
+        }
+      }
+    },
+    "sourceDraft": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "draft",
+        "draftSha256",
+        "basis",
+        "report",
+        "candidateWire",
+        "patchWire",
+        "mainBasis"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-source-draft-view/v1"
+        },
+        "draft": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$"
+        },
+        "draftSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "basis": {
+          "type": "object"
+        },
+        "report": {
+          "type": "object"
+        },
+        "candidateWire": {
+          "type": "string"
+        },
+        "patchWire": {
+          "type": "string"
+        },
+        "mainBasis": {
+          "type": "object"
+        }
+      }
+    },
+    "sourceSaved": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "branch",
+        "commit",
+        "previousCommit",
+        "mainCommit",
+        "metadata",
+        "sourcePath",
+        "candidateSha256",
+        "intentSha256",
+        "beforeOntology",
+        "afterOntology",
+        "approval",
+        "adopted",
+        "generatedFiles"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-source-saved/v1"
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+          "maxLength": 211
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "previousCommit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "mainCommit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "metadata": {
+          "$ref": "#/$defs/metadata"
+        },
+        "sourcePath": {
+          "type": "string"
+        },
+        "candidateSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "intentSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "beforeOntology": {
+          "type": "object"
+        },
+        "afterOntology": {
+          "type": "object"
+        },
+        "approval": {
+          "type": "null"
+        },
+        "adopted": {
+          "const": false
+        },
+        "generatedFiles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "sha256",
+              "mode"
+            ],
+            "properties": {
+              "path": {
+                "const": "brain-schema.json"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "mode": {
+                "enum": [
+                  "100644",
+                  "100755"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "sourceCreated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "branch",
+        "commit",
+        "mainCommit",
+        "metadata",
+        "metadataSha256",
+        "sourcePath",
+        "candidateSha256",
+        "intentSha256",
+        "beforeOntology",
+        "afterOntology",
+        "approval",
+        "adopted",
+        "generatedFiles"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-source-created/v1"
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+          "maxLength": 211
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "mainCommit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "metadata": {
+          "$ref": "#/$defs/metadata"
+        },
+        "metadataSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sourcePath": {
+          "type": "string"
+        },
+        "candidateSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "intentSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "beforeOntology": {
+          "type": "object"
+        },
+        "afterOntology": {
+          "type": "object"
+        },
+        "approval": {
+          "type": "null"
+        },
+        "adopted": {
+          "const": false
+        },
+        "generatedFiles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "sha256",
+              "mode"
+            ],
+            "properties": {
+              "path": {
+                "const": "brain-schema.json"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "mode": {
+                "enum": [
+                  "100644",
+                  "100755"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "publicationPresence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "branch",
+        "commit",
+        "currentCommit",
+        "state",
+        "approval",
+        "adopted"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-publication-presence/v1"
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+          "maxLength": 211
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "currentCommit": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "present",
+            "not-present"
+          ]
+        },
+        "approval": {
+          "type": "null"
+        },
+        "adopted": {
+          "const": false
+        }
+      }
+    },
+    "sourceRecovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "draft",
+        "draftSha256",
+        "publication",
+        "presence"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-source-recovery/v1"
+        },
+        "draft": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "draftSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "publication": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sourceSaved"
+            },
+            {
+              "$ref": "#/$defs/sourceCreated"
+            }
+          ]
+        },
+        "presence": {
+          "$ref": "#/$defs/publicationPresence"
+        }
+      }
+    },
+    "sourceCapabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "layers",
+        "branchPrefix",
+        "gitIdentity"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-source-capabilities/v1"
+        },
+        "proposalReadiness": {
+          "enum": ["ready", "unchanged", "behind-main"]
+        },
+        "branchPrefix": {
+          "type": "string"
+        },
+        "gitIdentity": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/metadata/properties/gitIdentity"
+            }
+          ]
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "path",
+              "canPrepare",
+              "canSave",
+              "canSaveNew"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "protection": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["resource", "scope", "tier", "reviewers", "policyId", "reason"],
+                "properties": {
+                  "resource": {"type": "string"},
+                  "scope": {"type": "string"},
+                  "tier": {"enum": ["slow", "anchor"]},
+                  "reviewers": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+                  "policyId": {"type": "string"},
+                  "reason": {"type": "string"}
+                }
+              },
+              "canPrepare": {
+                "type": "boolean"
+              },
+              "canSave": {
+                "type": "boolean"
+              },
+              "canSaveNew": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "proposalCreated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "proposal",
+        "proposalSha256",
+        "receipt"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-proposal-inspection/v1"
+        },
+        "proposal": {
+          "$ref": "ontology-proposal.schema.json"
+        },
+        "proposalSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "receipt": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "branchRebase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "basis",
+        "report",
+        "commit"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-workspace-rebase/v1"
+        },
+        "basis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mainCommit",
+            "branchCommit",
+            "policySha256",
+            "reportSha256"
+          ],
+          "properties": {
+            "mainCommit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "branchCommit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "policySha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "reportSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
+        "report": {
+          "$ref": "knowledge-operation-v16.schema.json#/properties/native/oneOf/9"
+        },
+        "commit": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "changed",
+                "previous",
+                "commit"
+              ],
+              "properties": {
+                "changed": {
+                  "const": true
+                },
+                "previous": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}$"
+                },
+                "commit": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}$"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.branch.create"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "native": {
+            "$ref": "#/$defs/created"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.branch.list"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "native": {
+            "$ref": "#/$defs/listing"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.branch.inspect"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "native": {
+            "$ref": "#/$defs/sourceView"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.proposal.create"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "native": {
+            "$ref": "#/$defs/proposalCreated"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.branch.rebase.status"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "native": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/branchRebase"
+              },
+              {
+                "properties": {
+                  "commit": {
+                    "type": "null"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.branch.rebase.apply"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "native": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/branchRebase"
+              },
+              {
+                "properties": {
+                  "commit": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "changed",
+                      "previous",
+                      "commit"
+                    ],
+                    "properties": {
+                      "changed": {
+                        "const": true
+                      },
+                      "previous": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{40}$"
+                      },
+                      "commit": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{40}$"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

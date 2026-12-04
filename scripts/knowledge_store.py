@@ -14,6 +14,7 @@ import datetime as dt
 from functools import cached_property
 import hashlib
 import json
+import json_numbers as numeric_json
 import math
 import os
 from pathlib import Path, PurePosixPath
@@ -29,12 +30,21 @@ from jsonschema import Draft202012Validator
 from knowledge_policy import (
     Policy, PolicyError, fingerprint, local_path, timestamp, validate as validate_policy_request,
 )
+import kind_map
+import store_hooks
 from ontology import Registry
 from blob_store import (
     DbBlobStore, check_locator, decode as decode_blob, encode as encode_blob, open_blob_store, placement, record_locators,
     verify as verify_blob,
 )
 from sql_dialect import REVIEW_INDEX, MySQLDialect, PostgresDialect, SQLiteDialect, StoreError, unsupported
+
+
+def _intake(module, *names):
+    """Intake behaviour the store calls, bound by intake_store_binding (#584)."""
+    values = tuple(store_hooks.hook(f"{module}.{n}") for n in names)
+    return values[0] if len(values) == 1 else values
+
 
 # Drivers whose state is a local file; a DSN driver has no private path.
 LOCAL_DRIVERS = ("sqlite", "files")
@@ -45,6 +55,13 @@ DB_VERSION = 11
 
 def encoded(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def import_batch(record):
+    """The first import a record arrived in (`content.data.publication.batch`), or None (#592)."""
+    publication = ((record or {}).get("content", {}).get("data") or {}).get("publication")
+    batch = publication.get("batch") if isinstance(publication, dict) else None
+    return batch if isinstance(batch, str) and batch else None
 
 
 def utcnow():
@@ -410,6 +427,158 @@ def resolve_store_dsn(settings, store_id):
     return value
 
 
+def selected_record_authority(settings, contract=None):
+    """Select an explicit record route without changing the global read authority."""
+    from collection_authority import selection, validate_contract
+    global_selection = adopted_authority(settings)
+    try:
+        scoped = selection(settings)
+        if scoped is not None and contract is not None:
+            validate_contract(scoped, contract)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise StoreError("Selected Studio collection authority is unavailable") from exc
+    return scoped if scoped is not None else global_selection
+
+
+def _collection_namespace(root):
+    """Inspect only public identity metadata in the existing isolated worker.
+
+    Opening even a substituted graph FD in a SQLite-owning PID could release
+    its POSIX locks on close. The parent never opens the graph here.
+    """
+    from brain_storage_admission import InventoryBudget, _stable_tree_worker
+    report = _stable_tree_worker(Path(root) / "app", max_files=1,
+        max_total=16 * 1024 * 1024,
+        budget=InventoryBudget(deadline_seconds=5, files=1, path_bytes=4096,
+                               content_bytes=16 * 1024 * 1024),
+        only_files=["brain.json"], collection_namespace=True)
+    if report["files"] != 1:
+        raise StoreError("Selected Studio route requires a current legacy graph")
+
+
+def _collection_current_records(store, selected):
+    """Bounded current/retained header proof on the already-owned connection.
+
+    An older globally selected native store could legitimately contain opaque
+    IDs. Such state must not become a scoped App alias by merely changing config.
+    No content/hidden identifiers leave this check, and no raw database FD opens.
+    """
+    from contextlib import nullcontext
+    from native_inspection import inspection_budget
+    if store.dialect.driver != "sqlite":
+        raise StoreError("Studio collection selection requires SQLite")
+    opened = not store.dialect.in_transaction
+    if opened:
+        store.dialect.begin()
+    try:
+        current = getattr(store, "_inspection_budget", None)
+        with nullcontext(current) if current is not None else inspection_budget(store) as budget:
+            conditions, arguments = [], []
+            for collection, kind in sorted(selected["collections"].items()):
+                prefix = kind + ":"
+                conditions.append("(collection=? AND substr(id,1,?)=? AND length(id)>?)")
+                arguments.extend((collection, len(prefix), prefix, len(prefix)))
+            # SQLite returns only a boolean, never private native IDs/bodies.
+            # LIMIT and the shared VM/row budget bound the whole-state proof.
+            rows = store.db.execute(
+                "SELECT CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB))<=4096 "
+                "AND (" + " OR ".join(conditions) + ") THEN 1 ELSE 0 END FROM records LIMIT 10001",
+                tuple(arguments))
+            try:
+                for index, (valid,) in enumerate(rows):
+                    budget.charge()
+                    if index >= 10000:
+                        raise StoreError("Studio collection namespace exceeds its current-record bound")
+                    if valid != 1:
+                        raise StoreError("Existing native records conflict with selected Studio collection namespace")
+            finally:
+                rows.close()
+    finally:
+        if opened and store.dialect.in_transaction:
+            store.dialect.rollback()
+
+
+def _collection_scope_root(path):
+    target = Path(path).resolve(strict=False)
+    for internal in target.parents:
+        if internal.name == "_internal" and (internal.parent / "client.config.json").exists():
+            return internal.parent
+    return None
+
+
+def _collection_admin_settings(root):
+    settings = (_UNADOPTED_ADMIN_CONFIGS.get() or {}).get(root)
+    if settings is not None:
+        return settings
+    # No SQLite admin fence is established on unsupported admission platforms.
+    # Prove absence of the new selection without requiring POSIX directory APIs;
+    # this does not enable the scoped profile on that platform.
+    path = root / "client.config.json"
+    try:
+        before = path.lstat()
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > 1024 * 1024
+                or getattr(before, "st_file_attributes", 0) & 0x400):
+            raise ValueError("unsafe selection metadata")
+        with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            raw = stream.read(1024 * 1024 + 1)
+            after = os.fstat(stream.fileno())
+        def fields(value):
+            return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns
+        if (len(raw) > 1024 * 1024 or len(raw) != before.st_size
+                or fields(before) != fields(opened) or fields(opened) != fields(after)
+                or fields(after) != fields(path.lstat())):
+            raise ValueError("changed selection metadata")
+        settings = json.loads(raw)
+        if not isinstance(settings, dict):
+            raise ValueError("invalid selection metadata")
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        raise StoreError("Collection selection metadata is unavailable or unsafe") from exc
+    if "collectionAuthority" in (settings.get("brain") or {}):
+        raise StoreError("Scoped collection initialization requires the owned native administration fence")
+    return settings
+
+
+def _collection_initialization_guard(path, contract, records):
+    root = _collection_scope_root(path)
+    if root is None:
+        return
+    settings = _collection_admin_settings(root)
+    if "collectionAuthority" not in (settings.get("brain") or {}):
+        return
+    selected = selected_record_authority(settings, contract)
+    dsn = resolve_store_dsn(settings, selected["store"])
+    target = Path(dsn)
+    if not target.is_absolute():
+        target = root / target
+    if target.resolve(strict=False) != Path(path).resolve(strict=False):
+        raise StoreError("Scoped authority initialization must select its exact configured file")
+    try:
+        relative = target.absolute().relative_to(root)
+        private_path(root, relative.as_posix(), "sqlite")
+    except (ValueError, OSError) as exc:
+        raise StoreError("Scoped authority initialization requires a private native file") from exc
+    from collection_authority import validate_record
+    try:
+        for record in records:
+            validate_record(selected, record)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise StoreError("Initial record is outside the selected Studio collection route") from exc
+    _collection_namespace(root)
+
+
+def _collection_restoration_guard(path, tables):
+    root = _collection_scope_root(path)
+    if root is None or "collectionAuthority" not in (_collection_admin_settings(root).get("brain") or {}):
+        return
+    metadata = {row["key"]: row["value"] for row in tables["metadata"]}
+    contract = Contract(json.loads(metadata["bundle"]))
+    records = [{"id": row["id"], "collection": row["collection"],
+                "kind": contract.collections[row["collection"]]["kind"]}
+               for row in tables["records"]]
+    _collection_initialization_guard(path, contract, records)
+
+
 # The synthetic example policy lives with the practices in the private master; a
 # public edition, which never ships practices/, carries the same example beside
 # the store contract instead (#441).
@@ -493,7 +662,7 @@ def conformance(root, store_id):
     if not store_id:
         raise StoreError("conformance requires --store <id>")
     settings = json.loads((root / "client.config.json").read_text())
-    if (adopted_authority(settings) or {}).get("store") == store_id:
+    if (selected_record_authority(settings) or {}).get("store") == store_id:
         raise StoreError(f"store {store_id} is the adopted authority; conformance drops its tables, name a disposable store")
     dsn = resolve_store_dsn(settings, store_id)
     driver = authority_class(dsn).dialect_class.driver
@@ -595,7 +764,7 @@ class Contract:
         self.registry = Registry(self.bundle["ontology"])
         overlays = self.registry.declaration.get("composition", {}).get("overlays", [])
         self.studio_apps_enabled = (any(name in overlays for name in ("apps", "apps-v1.0.1")) and all(
-            self.registry.kinds.get(identity, {}).get("node") == node
+            kind_map.declared_node_kinds(self.registry.kinds.get(identity)) == [node]
             for identity, node in (("studio.app", "App"), ("studio.component", "Component"),
                                    ("studio.app-query", "AppQuery"))))
         component_payload = self.registry.kinds.get("studio.component", {}).get("payloadSchema", {})
@@ -691,7 +860,7 @@ class Contract:
                 raise StoreError(str(exc)) from exc
         if "lifecycle" in record.get("content", {}).get("data", {}):
             lifecycle(record)
-        record_kind = self.registry.kinds.get(record["kind"], {}).get("node")
+        record_kinds = kind_map.declared_node_kinds(self.registry.kinds.get(record["kind"]))
         if self.studio_apps_enabled and record["kind"] == "studio.app":
             from studio_app_attachments import validate_app_attachments
             validate_app_attachments(record)
@@ -711,7 +880,7 @@ class Contract:
                     raise StoreError("Studio App record exceeds its text field limit")
             if len(encoded(record).encode("utf-8")) > 256 * 1024:
                 raise StoreError("Studio App record exceeds its byte limit")
-        if record_kind == "Metric":
+        if "Metric" in record_kinds:
             content = record["content"]
             data = content.get("data", {})
             schema_check(data, "metric-definition")
@@ -720,26 +889,26 @@ class Contract:
                 raise StoreError("a governed Metric requires a name, business definition and owner")
         # The semantic layer explicitly selects the business-terms resource.
         # Core glossary Terms keep their generic representation, including sealed content.
-        if record_kind == "Term" and collection["resource"] == "business-terms":
+        if "Term" in record_kinds and collection["resource"] == "business-terms":
             schema_check(record["content"].get("data", {}), "business-term")
             if not all(isinstance(record["content"].get(key), str) and record["content"][key].strip()
                        for key in ("title", "text", "owner")):
                 raise StoreError("a governed business term requires a name, definition and owner")
         history = record.get("content", {}).get("data", {}).get("intakeHistory")
         if history is not None:
-            from intake_contract import validate_history
+            validate_history = _intake("intake_contract", "validate_history")
             validate_history(history)
         origin = record.get("content", {}).get("data", {}).get("intakeDelivery")
         if origin is not None:
-            from intake_delivery import check
+            check = _intake("intake_delivery", "check")
             check(origin, 'origin')
         transfer = record.get("content", {}).get("data", {}).get("intakeTransfer")
         if transfer is not None:
-            from intake_transfer_store import origin_check
+            origin_check = _intake("intake_transfer_store", "origin_check")
             origin_check(transfer)
         release = record.get("content", {}).get("data", {}).get("intakeRelease")
         if release is not None:
-            from intake_transfer import validate_release
+            validate_release = _intake("intake_transfer", "validate_release")
             validate_release(release)
         for locator in record_locators(record):
             if locator["store"] != self.blob_store:
@@ -756,7 +925,12 @@ class Contract:
 
     def graph(self, records):
         nodes, edges = [], []
+        ids = {record["id"] for record in records}
         for record in sorted(records, key=lambda r: r["id"]):
+            if import_batch(record):
+                # A link inside a first import waits for its target to commit (#592): until then it is
+                # not an edge of the graph, as the readers see it.
+                record = {**record, "relations": [edge for edge in record["relations"] if edge["target"] in ids]}
             node, links = self.project(record)
             nodes.append(node)
             edges.extend(links)
@@ -1302,7 +1476,7 @@ class Authority:
 
     def __init__(self, path, *, expected_binding=None, readonly=False, intake_sources=None, intake_clock=utcnow, intake_release_protection=None,
                  intake_processing_protection=None, intake_judgment_authorization=None, intake_processing_reuse=None,
-                 intake_processing_reuse_selection=None):
+                 intake_processing_reuse_selection=None, _maintenance_lease=None):
         if not callable(intake_clock):
             raise StoreError("Trusted intake clock required")
         self.intake_sources, self.intake_clock = intake_sources, intake_clock
@@ -1327,7 +1501,12 @@ class Authority:
             pass
         if readonly:
             self.dialect_class.require("read-only-session")
-        self.dialect = self.dialect_class.open(self.path, readonly=readonly)
+        if _maintenance_lease is not None:
+            if self.dialect_class.driver != 'sqlite':
+                raise StoreError('Native maintenance leases require a SQLite authority')
+            self.dialect = self.dialect_class.open(self.path, readonly=readonly, maintenance_lease=_maintenance_lease)
+        else:
+            self.dialect = self.dialect_class.open(self.path, readonly=readonly)
         self.db = self.dialect.db
         if before_identity is not None:
             try:
@@ -1715,6 +1894,8 @@ class Authority:
                 if (record.get('content', {}).get('data', {}).get('intakeHistory') or {}).get('format') in ('intake-history/v3', 'intake-history/v4'):
                     raise StoreError('Initialize projected judgments through current proposals, or restore a complete historical snapshot')
             contract.graph(records)
+            if cls.dialect_class.driver == "sqlite":
+                _collection_initialization_guard(path, contract, records)
             if contract.document["history"]["priorHistory"] == "included" and prior_history is None:
                 raise StoreError("declared prior history must be supplied, not silently omitted")
             # This is a whole-authority filesystem writer. Refuse it under an
@@ -1766,9 +1947,9 @@ class Authority:
 
     def _live_record(self, identity):
         body = self.dialect.live_body(identity)
-        return json.loads(body) if body is not None else None
+        return numeric_json.loads(body) if body is not None else None
 
-    def _local_graph(self, identity, record):
+    def _local_graph(self, identity, record, siblings=None):
         """Validate ``record`` (``None`` for a deletion) with its neighbours: the
         live records its relations name, and the live records whose relations
         name it, each carrying only the edges between them. Every node and edge
@@ -1783,6 +1964,8 @@ class Authority:
                 value = self._live_record(target)
                 if value is not None:
                     records[target] = {**value, "relations": []}
+                elif target in (siblings or {}):
+                    records[target] = {**siblings[target], "relations": []}
         for source in self.dialect.referencing_sources(identity):
             value = self._live_record(source)
             if value is not None:
@@ -1792,7 +1975,7 @@ class Authority:
         self.contract.graph(list(records.values()))
 
     def _all_records(self):
-        return [json.loads(body) for body in self.dialect.live_bodies()]
+        return [numeric_json.loads(body) for body in self.dialect.live_bodies()]
 
     def get(self, identity, actor, *, at=None):
         row = self._record_metadata(identity)
@@ -1915,6 +2098,27 @@ class Authority:
         target = self._record_metadata(identity)
         return target is not None and not target["deleted"] and self.contract.can_read(target["collection"], actor, at)
 
+    def _batch_records(self, record, proposer, actor, at, batch=None):
+        """The records of the same first import (#592) that do not exist yet but another open create proposal
+        of `proposer` carries, by id. A link to one of them is accepted while both are open and resolves
+        when both are committed; any other target stays refused. `batch` names the records an import opens
+        together (`propose` takes it, because the first proposal of a batch opens before its siblings
+        exist); review and commit find the siblings among the open proposals."""
+        marker = import_batch(record)
+        if marker is None:
+            return {}
+        from proposal_disposition import state, CLOSED
+        found = {value["id"]: value for value in (batch or {}).values() if value and import_batch(value) == marker}
+        now = timestamp(at or utcnow())
+        for _, body in self.dialect.proposals():
+            sibling = json.loads(body)
+            if (sibling["request"]["mutation"] == "create" and sibling["actor"] == proposer
+                    and import_batch(sibling["record"]) == marker and state(sibling) not in CLOSED
+                    and timestamp(sibling["expiresAt"]) > now):
+                found[sibling["record"]["id"]] = sibling["record"]
+        return {identity: value for identity, value in found.items()
+                if self._record_metadata(identity) is None and self.contract.can_read(value["collection"], actor, at)}
+
     def history(self, identity, actor, *, at=None, limit=25):
         from record_history import inspect_history
         return inspect_history(self, identity, actor, at=at, limit=limit)
@@ -1977,11 +2181,12 @@ class Authority:
                     or not self.contract.can_read(source['collection'], actor, at)):
                 raise PolicyError('Publication proposal requires source read access')
             if 'representation' in pin:
-                from intake_processed import authorize, current_protection
+                authorize, current_protection = _intake("intake_processed", "authorize", "current_protection")
                 current_protection(self, pin['representation'], actor=actor, at=at or utcnow())
                 authorize(self.contract, pin['representation'], actor, at or utcnow(), pin['resource'])
         if any(
             not self._target_readable(edge["target"], actor, at) and edge["target"] != request["record"]
+            and edge["target"] not in self._batch_records(proposal["record"], proposal["actor"], actor, at)
             for edge in (proposal["record"] or {}).get("relations", [])
         ):
             raise PolicyError("proposal includes relationships outside the caller's read scope")
@@ -2106,7 +2311,12 @@ class Authority:
                 self.dialect.rollback()
 
     def _prepare(self, request, record, actor, operation, *, proposal=None, at=None,
-                 _basis=None, _history_at=None):
+                 _basis=None, _history_at=None, _batch=None):
+        rule = self.contract.policy.layer_refusal(request["resource"])
+        if rule:
+            raise PolicyError(rule)
+        if record is not None:
+            _refuse_unselected_private_native_write(self, record=record)
         row = self._row(request["record"]) if _basis is None else _basis[0]
         current = row["revision"] if row else None
         before = json.loads(row["body"]) if row and not row["deleted"] else None
@@ -2118,7 +2328,7 @@ class Authority:
             raise StoreError("record collection is immutable")
         importing = proposal is not None and 'transfer' in proposal
         if importing:
-            from intake_transfer_store import prepare
+            prepare = _intake("intake_transfer_store", "prepare")
             prepare(self, proposal, before, current, actor, operation, at or self.intake_clock())
         promotion = request['mutation'] == 'promote'
         if promotion:
@@ -2149,8 +2359,10 @@ class Authority:
         )
         if importing:
             result['requiresReview'] = True
+        siblings = self._batch_records(record, proposal["actor"] if proposal else actor, actor, at, _batch)
         if any(
             not self._target_readable(edge["target"], actor, at) and edge["target"] != request["record"]
+            and edge["target"] not in siblings
             for value in (before, record)
             if value
             for edge in value["relations"]
@@ -2181,15 +2393,15 @@ class Authority:
             if not record or record["id"] != request["record"]:
                 raise StoreError("replacement record identity does not match the request")
             self.contract.validate_record(record)
-            from intake_text_write import current_judgment
+            current_judgment = _intake("intake_text_write", "current_judgment")
             current_judgment(self, record, actor=actor, at=at or self.intake_clock())
-            from intake_delivery import metadata_change
+            metadata_change = _intake("intake_delivery", "metadata_change")
             metadata_change(before, record, materializing=promotion or importing)
-            from intake_transfer_store import transfer_change
+            transfer_change = _intake("intake_transfer_store", "transfer_change")
             transfer_change(before, record, importing=importing)
-            from intake_transfer import release_change
+            release_change = _intake("intake_transfer", "release_change")
             release_change(before, record, releasing=promotion and proposal['promotion'].get('projection') == 'intake-release/v1')
-            from intake_contract import history_change
+            history_change = _intake("intake_contract", "history_change")
             if not promotion:
                 history_change(before, record, actor=proposal["actor"] if proposal else actor,
                                at=proposal["at"] if proposal else _history_at or at)
@@ -2238,12 +2450,14 @@ class Authority:
             # Inside a request only what this mutation can change is checked
             # now; the whole graph is checked once before the request commits,
             # so a bulk change is linear, not quadratic (#399).
-            self._local_graph(request["record"], record)
+            self._local_graph(request["record"], record, siblings)
             self._request_graph = True
         else:
             records = [r for r in self._all_records() if r["id"] != request["record"]]
             if record:
                 records.append(record)
+                records.extend({**value, "relations": []} for identity, value in siblings.items()
+                               if identity != request["record"])
             self.contract.graph(records)
         if _basis is None and getattr(self, '_request_write', False):
             captured = deepcopy((request, record, proposal, dict(row) if row is not None else None))
@@ -2276,7 +2490,7 @@ class Authority:
             raise StoreError('Promotion source unavailable or changed')
         original = source['record']
         if 'representation' in pin:
-            from intake_processed import authorize, current_protection
+            authorize, current_protection = _intake("intake_processed", "authorize", "current_protection")
             if pin['representation']['receipt']['principal'] != proposal['actor']:
                 raise StoreError('Processed representation principal differs from its adopter')
             current_protection(self, pin['representation'], actor=actor, at=at or utcnow())
@@ -2295,10 +2509,10 @@ class Authority:
             self._reviewed_intake(pin)
             row = self._row(request['record']) if _destination_basis is None else _destination_basis[0]
             before = json.loads(row['body']) if row and not row['deleted'] else None
-            from intake_delivery import project
+            project = _intake("intake_delivery", "project")
             expected = project(self.contract, original, pin, request['record'], record['collection'], before)
         elif pin['projection'] == 'intake-release/v1':
-            from intake_transfer import authority_binding, current_release_protection, release_project
+            authority_binding, current_release_protection, release_project = _intake("intake_transfer", "authority_binding", "current_release_protection", "release_project")
             self._reviewed_intake(pin)
             current_release_protection(self, pin, record['collection'])
             if (pin['release']['source'] != authority_binding(self, pin['release']['source']['participant'])
@@ -2320,13 +2534,13 @@ class Authority:
 
     def _check_source_reviewer(self, proposal, actor, at):
         if 'representation' in proposal['promotion']:
-            from intake_processed import authorize, current_protection
+            authorize, current_protection = _intake("intake_processed", "authorize", "current_protection")
             current_protection(self, proposal['promotion']['representation'], actor=actor, at=at or utcnow())
             authorize(self.contract, proposal['promotion']['representation'], actor, at or utcnow(),
                       proposal['promotion']['resource'])
         resources = {proposal['promotion']['resource']}
         if 'representation' in proposal['promotion']:
-            from intake_processed import source_dependencies
+            source_dependencies = _intake("intake_processed", "source_dependencies")
             resources.update(row[1] for row in source_dependencies(proposal['promotion']['representation']))
         for resource in sorted(resources):
             self.contract.source_reviewer(resource, actor, proposal['actor'], at=at or utcnow())
@@ -2354,7 +2568,7 @@ class Authority:
         The protected digest must come from the processing receipt, not its payload.
         Neither parameter is an imported-document grant.
         """
-        from intake_processed import PROFILE, adopt
+        PROFILE, adopt = _intake("intake_processed", "PROFILE", "adopt")
         at = at or utcnow()
         selected = adopt(representation, expected_sha256, boundary, self.contract, actor, at)
         return self._propose_publication(history_id, history_revision, identity, collection, actor,
@@ -2371,11 +2585,11 @@ class Authority:
         and protection selection. Receipt adoption uses the actual host boundary.
         Both source and release-collection native reviews remain mandatory.
         """
-        from intake_transfer import RELEASE, release_options
+        RELEASE, release_options = _intake("intake_transfer", "RELEASE", "release_options")
         at = at or utcnow()
         selected = None
         if representation is not None:
-            from intake_processed import adopt
+            adopt = _intake("intake_processed", "adopt")
             selected = adopt(representation, expected_sha256, boundary, self.contract, actor, at)
         elif expected_sha256 is not None or boundary is not None:
             raise StoreError('Processing adoption requires its representation')
@@ -2452,11 +2666,11 @@ class Authority:
                 if row and (row['deleted'] or not self.contract.can_read(row['collection'], actor, at)):
                     raise StoreError('Intake destination is unavailable')
                 before = json.loads(row['body']) if row else None
-                from intake_delivery import project
+                project = _intake("intake_delivery", "project")
                 record = project(self.contract, original, pin, identity, collection, before)
                 self._intake_target(record, destination_target)
             if projection == 'intake-release/v1':
-                from intake_transfer import release_project
+                release_project = _intake("intake_transfer", "release_project")
                 self._reviewed_intake(pin)
                 record = release_project(self.contract, original, pin, identity, collection)
             payload = {'id': key, 'request': request, 'record': record, 'actor': actor,
@@ -2517,11 +2731,13 @@ class Authority:
     def propose_transfer(self, peer, release, release_revision, identity, collection, actor, *,
                          expected_revision=None, request_id, reason):
         """Prepare an independent release using host-registered peers and time."""
-        from intake_transfer_store import propose
+        propose = _intake("intake_transfer_store", "propose")
         return propose(self, peer, release, release_revision, identity, collection, actor,
                        expected_revision=expected_revision, request_id=request_id, reason=reason)
 
-    def propose(self, request, record, actor, *, at=None):
+    def propose(self, request, record, actor, *, at=None, batch=None):
+        """Open a proposal. `batch` maps the record ids of one first import (their requests carry the same
+        `import-batch:` evidence) to their records, so a link between two of them is accepted (#592)."""
         validate_policy_request(request, "mutation-request")
         if record is not None:
             schema_check(record, "knowledge-record")
@@ -2557,7 +2773,7 @@ class Authority:
                     record = mark_superseded(record, successor_id, at=at)
             elif request.get("successor") is not None:
                 raise StoreError("successor is only valid for supersession")
-            current, before, decision = self._prepare(request, record, actor, "propose", at=at)
+            current, before, decision = self._prepare(request, record, actor, "propose", at=at, _batch=batch)
             if record is not None:
                 self._require_studio_app_bindings(record, actor, at)
             payload = {
@@ -2651,7 +2867,7 @@ class Authority:
                 self._require_studio_app_bindings(record, actor, at)
             transfer_witness = None
             if "transfer" in proposal:
-                from intake_transfer_store import witness
+                witness = _intake("intake_transfer_store", "witness")
                 transfer_witness = witness(self, proposal, actor)
                 at = self.intake_clock()
                 current, before, decision = self._prepare(request, record, actor, "commit", proposal=proposal, at=at)
@@ -2691,14 +2907,14 @@ class Authority:
             if fault:
                 fault("before-commit")
             if record:
-                from intake_text_write import current_judgment
+                current_judgment = _intake("intake_text_write", "current_judgment")
                 current_judgment(self, record, actor=actor, at=at or self.intake_clock())
             if transfer_witness is not None:
-                from intake_transfer_store import verify_current_witness
+                verify_current_witness = _intake("intake_transfer_store", "verify_current_witness")
                 verify_current_witness(self, proposal, actor, transfer_witness)
             representation = proposal.get('promotion', {}).get('representation')
             if representation and representation['receipt']['format'] in ('intake-recording-transcription/v1', 'intake-processing-reuse/v1'):
-                from intake_processed import authorize, current_protection
+                authorize, current_protection = _intake("intake_processed", "authorize", "current_protection")
                 current_protection(self, representation, actor=actor, at=at or utcnow())
                 authorize(self.contract, representation, actor, at or utcnow(),
                           proposal['promotion']['resource'])
@@ -2712,7 +2928,7 @@ class Authority:
                         at=at or utcnow(), proposed_by=proposal['actor'], reviewed_by=proposal['review']['actor'],
                         source_approved_by=proposal['sourceReview']['actor'])
                 if proposal['promotion']['projection'] == 'intake-release/v1':
-                    from intake_transfer import current_release_protection
+                    current_release_protection = _intake("intake_transfer", "current_release_protection")
                     current_release_protection(self, proposal['promotion'], record['collection'])
         if fault:
             fault("after-commit")
@@ -2807,6 +3023,8 @@ class Authority:
         with (_unsupported_storage_fence((path,), 'authority restore') if cls.dialect_class.driver in LOCAL_DRIVERS else nullcontext()):
             _refuse_adopted_storage_path(path, "authority restore")
             tables, blobs = _restorable(snapshot, cls.dialect_class.driver, blob_store)
+            if cls.dialect_class.driver in LOCAL_DRIVERS:
+                _collection_restoration_guard(path, tables)
             dialect = cls.dialect_class.create(path, _schema(cls.dialect_class, db_blob=blobs["completeness"] == "included"))
             try:
                 _populate_standby_authority(dialect, tables, blobs, snapshot, instance=secrets.token_hex(16))
@@ -2929,15 +3147,15 @@ class Authority:
                             raise StoreError('Journal intake requires reviewed source history')
                         contract.source_reviewer(resource, event['review']['actor'], event['proposedBy'], at=event['review']['at'])
                         if 'representation' in pin:
-                            from intake_processed import authorize
+                            authorize = _intake("intake_processed", "authorize")
                             if pin['representation']['receipt']['principal'] != body['proposedBy']:
                                 raise StoreError('Processed representation principal differs from its adopter')
                             authorize(contract, pin['representation'], body['actor'], body['at'], resource)
                             authorize(contract, pin['representation'], release['actor'], release['at'], resource)
                             authorize(contract, pin['representation'], release['actor'], body['at'], resource)
-                        from intake_delivery import project
+                        project = _intake("intake_delivery", "project")
                         if pin['projection'] == 'intake-release/v1':
-                            from intake_transfer import release_project
+                            release_project = _intake("intake_transfer", "release_project")
                             if old is not None or timestamp(body['at']) >= timestamp(pin['release']['expiresAt']):
                                 raise StoreError('Journal release must be new and unexpired')
                             projected = release_project(contract, original, pin, identity, after['collection'])
@@ -3014,17 +3232,17 @@ class Authority:
                         if not predecessor_record or predecessor_record.get('content', {}).get('data', {}).get('lifecycle', {}).get('state') in ('archived', 'superseded'):
                             raise StoreError('successor link must target a live predecessor')
                 if "transfer" in body:
-                    from intake_transfer_store import validate_event
+                    validate_event = _intake("intake_transfer_store", "validate_event")
                     validate_event(contract, body)
                 else:
-                    from intake_transfer_store import transfer_change
+                    transfer_change = _intake("intake_transfer_store", "transfer_change")
                     if after is not None:
                         transfer_change(body["before"], after)
                 if after is not None:
-                    from intake_delivery import metadata_change
+                    metadata_change = _intake("intake_delivery", "metadata_change")
                     metadata_change(body['before'], after, materializing=body['request']['mutation'] == 'promote' or 'transfer' in body)
                 if after is not None and body['request']['mutation'] != 'promote':
-                    from intake_transfer import release_change
+                    release_change = _intake("intake_transfer", "release_change")
                     release_change(body['before'], after)
                 if body["revision"] != f"{sequence}:" + fingerprint(after):
                     raise StoreError("journal revision does not bind its resulting record")
@@ -3203,7 +3421,7 @@ class Authority:
         return cutover(self, adapter or type(self), target, store=store, fault=fault, blob_store=blob_store)
 
     @classmethod
-    def migrate(cls, path, *, expected_binding=None):
+    def migrate(cls, path, *, expected_binding=None, _maintenance_lease=None):
         """Explicitly adopt the writer guard, preserving and validating complete history.
 
         Version 2 added the durable outbox. Versions 3 and 4 require metadata and
@@ -3235,7 +3453,12 @@ class Authority:
             _refuse_adopted_storage_path(path, "Schema migration")
             if not cls.dialect_class.exists(path):
                 raise StoreError("migration source does not exist")
-            dialect = cls.dialect_class.open(path)
+            if _maintenance_lease is not None:
+                if cls.dialect_class.driver != 'sqlite':
+                    raise StoreError('Native maintenance leases require a SQLite authority')
+                dialect = cls.dialect_class.open(path, maintenance_lease=_maintenance_lease)
+            else:
+                dialect = cls.dialect_class.open(path)
             db = dialect.db
             try:
                 dialect.begin(write=True)
@@ -3272,7 +3495,7 @@ class Authority:
                 raise
             finally:
                 dialect.close()
-            return cls(path)
+            return cls(path, _maintenance_lease=_maintenance_lease)
 
 
 def _fence(successor, snapshot, store):
@@ -3309,9 +3532,10 @@ def _refuse_adopted_storage_path(path, operation):
 
 
 _UNADOPTED_ADMIN_FENCES = ContextVar("unadopted_native_admin_fences", default=None)
+_UNADOPTED_ADMIN_CONFIGS = ContextVar("unadopted_native_admin_configs", default=None)
 
 
-def _refuse_unselected_private_native_write(store):
+def _refuse_unselected_private_native_write(store, *, record=None):
     """A configured private canonical root has one selected writable authority.
 
     Alternate standbys may be created under the admin fence, but cannot remain
@@ -3320,6 +3544,14 @@ def _refuse_unselected_private_native_write(store):
     their ordinary legacy path. A nested explicitly configured private root is
     resolved as its own host selection, never as a grant from a parent label.
     """
+    # Remote authorities pass through _prepare too. Their DSNs are not local
+    # paths, and this fence only governs the selected SQLite file route.
+    if not isinstance(store, SQLiteAuthority):
+        return
+    # The fence follows the connection, not the driver label: a SQLite reference
+    # twin that records another driver's contract still writes a local file.
+    if not isinstance(store.dialect, SQLiteDialect):
+        raise StoreError("Selected private native write requires a SQLite connection")
     from brain_storage_admission import (_admission_platform_available,
         _read_storage_config, _selected_authority_path)
     if not _admission_platform_available():
@@ -3330,9 +3562,19 @@ def _refuse_unselected_private_native_write(store):
             continue
         root, _info, config = _read_storage_config(internal.parent,
             forbidden_identities=(getattr(store, "authority_file_identity", None),))
-        selected = adopted_authority(config)
+        selected = selected_record_authority(config, store.contract)
         if selected is None:
             return
+        if "collectionAuthority" in (config.get("brain") or {}):
+            from collection_authority import validate_record
+            from brain_storage_admission import load_registration
+            if load_registration(root) is None:
+                raise StoreError("Studio collection writes require explicit storage admission")
+            if record is not None:
+                try:
+                    validate_record(selected, record)
+                except (ValueError, TypeError, KeyError) as exc:
+                    raise StoreError("Record is outside the selected Studio collection route") from exc
         dsn = resolve_store_dsn(config, selected["store"])
         if authority_class(dsn) is not SQLiteAuthority:
             return
@@ -3372,6 +3614,8 @@ def _unsupported_storage_fence(paths, operation, *, stores=(), deferred_native=N
     inherited = _UNADOPTED_ADMIN_FENCES.get() or {}
     current = dict(inherited)
     token = None
+    config_token = None
+    selected_configs = dict(_UNADOPTED_ADMIN_CONFIGS.get() or {})
     acquired = []
     configurations = []
     try:
@@ -3379,7 +3623,8 @@ def _unsupported_storage_fence(paths, operation, *, stores=(), deferred_native=N
             identities = tuple(getattr(store, "authority_file_identity", None)
                                for store in (*stores, *(item["store"] for item in current.values())))
             canonical_root, _info, config = _read_storage_config(root, forbidden_identities=identities)
-            selected = adopted_authority(config)
+            selected_configs[root] = config
+            selected = selected_record_authority(config)
             if selected is None:
                 configurations.append((root, fingerprint(config), None))
                 continue
@@ -3445,6 +3690,7 @@ def _unsupported_storage_fence(paths, operation, *, stores=(), deferred_native=N
         token = _UNADOPTED_ADMIN_FENCES.set(current)
         for path in paths:
             _refuse_adopted_storage_path(path, operation)
+        config_token = _UNADOPTED_ADMIN_CONFIGS.set(selected_configs)
         yield
         for root, expected, _selected_path in configurations:
             _root, _info, actual = _read_storage_config(root,
@@ -3455,6 +3701,8 @@ def _unsupported_storage_fence(paths, operation, *, stores=(), deferred_native=N
     finally:
         primary = sys.exc_info()[1]
         cleanup_error = None
+        if config_token is not None:
+            _UNADOPTED_ADMIN_CONFIGS.reset(config_token)
         if token is not None:
             _UNADOPTED_ADMIN_FENCES.reset(token)
         for selected_store, owned in reversed(acquired):
@@ -3654,7 +3902,10 @@ class SQLiteReadOnlyView:
                 raise StoreError("An active SQLite transaction cannot be admitted")
             databases = connection.execute("PRAGMA database_list").fetchall()
             check_deadline()
-            if (len(databases) != 1 or databases[0][1] != "main" or databases[0][2] != ""):
+            # SQLite 3.40 reports "x" for a deserialized memory database.
+            # File-backed databases report an absolute path even for a file named x.
+            if (len(databases) != 1 or databases[0][1] != "main"
+                    or databases[0][2] not in ("", "x")):
                 raise StoreError("Only a private in-memory main database is supported")
             # The connection comes from RootFiles.sqlite, but reassert every
             # connection-level property before parsing native metadata.
@@ -3887,6 +4138,7 @@ class FileReference:
         with _unsupported_storage_fence((path,), 'authority restore'):
             _refuse_adopted_storage_path(path, "authority restore")
             tables, _ = _restorable(snapshot, cls.driver, blob_store)
+            _collection_restoration_guard(path, tables)
             metadata = {row["key"]: row["value"] for row in tables["metadata"]}
             metadata.update(status="standby", instance=secrets.token_hex(16), restoredFrom=snapshot["sha256"])
             metadata["schema_version"] = str(DB_VERSION)

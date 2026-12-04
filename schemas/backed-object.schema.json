@@ -1,0 +1,40 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "backed-object.schema.json",
+ "title": "Backed object declaration",
+ "description": "The optional `backing` block of a kind (#587): rows of an export become objects keyed by a primary key. Cross-field rules (mapping targets in payloadSchema, primary key mapped) are checked by scripts/check-backed-objects.py.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": ["source", "primaryKey", "idPrefix", "refresh", "mapping", "provenance"],
+ "properties": {
+  "source": {"type": "string", "minLength": 1},
+  "primaryKey": {"type": "string", "minLength": 1},
+  "idPrefix": {"type": "string", "minLength": 1},
+  "refresh": {"enum": ["manual", "on-commit"]},
+  "sourceSchema": {
+   "description": "Optional JSON Schema of one source row (type object), inline or a path under the engine root; the composer checks the mapping against it.",
+   "oneOf": [{"type": "object", "required": ["type"], "properties": {"type": {"const": "object"}}}, {"type": "string", "minLength": 1}]
+  },
+  "filter": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["field", "exists"],
+   "properties": {"field": {"type": "string", "minLength": 1}, "exists": {"type": "boolean"}}
+  },
+  "mapping": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["from", "to"],
+    "properties": {
+     "from": {"type": "string", "minLength": 1},
+     "to": {"type": "string", "minLength": 1},
+     "transform": {"enum": ["issue-refs"]}
+    }
+   }
+  },
+  "provenance": {"const": ["source", "export_digest", "row_key", "row_digest"]}
+ }
+}

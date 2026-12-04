@@ -17,6 +17,10 @@ from jsonschema import Draft202012Validator
 ROOT = Path(__file__).resolve().parents[1]
 ACL = ("readers", "proposers", "committers", "reviewers")
 RULES = (*ACL, "fastAuto", "separateReview", "allowDelete", "retentionDays")
+# An ontology layer is governed like a record kind, but it is a file of the ontology itself, so its
+# mutability tier is declared on the resource rather than read from the (pinned) ontology (#569).
+LAYER_KIND = "ontology-layer"
+LAYER_PATH = re.compile(r"profiles/[A-Za-z0-9][A-Za-z0-9._-]*\.json")
 
 
 class PolicyError(ValueError):
@@ -61,6 +65,11 @@ def local_path(value):
     return Path(value)
 
 
+def layer_rule(resource_id, mutability):
+    return (f"ontology layer {resource_id} is protected (kind {LAYER_KIND}, mutability {mutability}); "
+            "a direct change is refused, so change it through a reviewed proposal")
+
+
 class Policy:
     def __init__(self, document, ontology):
         validate(document, "knowledge-policy")
@@ -92,8 +101,13 @@ class Policy:
                 seen.add(current["id"])
                 current = self.scopes[current["parent"]]
         for resource in self.resources.values():
-            if resource["scope"] not in self.scopes or resource["kind"] not in self.kinds:
+            layer = resource["kind"] == LAYER_KIND
+            if resource["scope"] not in self.scopes or not (layer or resource["kind"] in self.kinds):
                 raise PolicyError("resource names an unknown scope or ontology kind")
+            if layer:
+                self._check_layer(resource)
+            elif "mutability" in resource or "sha256" in resource:
+                raise PolicyError("only an ontology-layer resource declares mutability or a pinned sha256")
             if resource["retentionSince"] is not None:
                 timestamp(resource["retentionSince"])
         selectors = set()
@@ -108,6 +122,29 @@ class Policy:
             if exception["scope"] not in self.scopes or exception["approvedBy"] not in self.principals:
                 raise PolicyError("exception names an unknown scope or approver")
             timestamp(exception["expiresAt"])
+
+    def _check_layer(self, resource):
+        if not LAYER_PATH.fullmatch(resource["id"]):
+            raise PolicyError("an ontology-layer resource id must be profiles/<layer>.json")
+        if resource.get("mutability") not in ("slow", "anchor"):
+            raise PolicyError("an ontology-layer resource declares mutability slow or anchor")
+        if "sha256" not in resource:
+            raise PolicyError("an ontology-layer resource pins the layer's sha256")
+        scope = self.scopes[resource["scope"]]
+        while "reviewers" not in scope["rules"]:
+            scope = self.scopes[scope["parent"]]
+        if not scope["rules"]["reviewers"]:
+            raise PolicyError("an ontology-layer resource needs a reviewer grant")
+
+    def tier(self, resource):
+        return resource["mutability"] if resource["kind"] == LAYER_KIND else self.kinds[resource["kind"]]
+
+    def layer_refusal(self, resource_id):
+        """The rule that refuses a direct change, or None when the resource is not a protected layer."""
+        resource = self.resources.get(resource_id)
+        if resource is None or resource["kind"] != LAYER_KIND:
+            return None
+        return layer_rule(resource_id, resource["mutability"])
 
     def effective(self, scope_id, now):
         scope = self.scopes[scope_id]
@@ -172,7 +209,7 @@ class Policy:
         if operation == "read":
             result["allowed"] = True
             return result
-        tier = self.kinds[resource["kind"]]
+        tier = self.tier(resource)
         if tier == "anchor":
             return deny("anchor knowledge cannot be mutated through this gate")
         if request["mutation"] == "read":
