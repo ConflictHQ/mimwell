@@ -36,7 +36,7 @@ def validate_arguments(operation, args):
         timestamp(cursor["asOf"])
 
 
-def browse(store, args, *, actor, at, as_of, registration):
+def browse(store, args, *, actor, at, as_of, registration, project=None):
     validate_arguments("collection.browse", args)
     budget = getattr(store, "_inspection_budget", None)
     if store.dialect.driver != "sqlite" or not store.db.in_transaction or budget is None:
@@ -77,9 +77,10 @@ def browse(store, args, *, actor, at, as_of, registration):
                 for item in (value.get("kind"), observed.get("revision")))
                 or title is not None and (not isinstance(title, str) or len(title.encode("utf-8")) > budget.max_row_bytes)):
             raise StoreError("Collection browser metadata unavailable within its bounds")
-        return {"record": value["id"], "collection": collection, "kind": value["kind"],
-                "title": title, "revision": observed["revision"],
-                "editableWholeRecord": not observed["withheldRelations"]}
+        row = {"record": value["id"], "collection": collection, "kind": value["kind"],
+               "title": title, "revision": observed["revision"],
+               "editableWholeRecord": not observed["withheldRelations"]}
+        return project(value, row) if project is not None else row
 
     after = ""
     if cursor:

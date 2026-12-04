@@ -7,7 +7,7 @@
   const failure = error => state(/restricted/i.test(error.message) ? 'restricted' : /changed since/i.test(error.message) ? 'stale' : 'unavailable', error.message);
   $('theme').onchange = event => {document.documentElement.dataset.theme = event.target.value;};
   $('presentation').onchange = event => {document.documentElement.dataset.presentation = event.target.value;};
-  if (!window.brain?.request) {state('unavailable', 'Unavailable: open this app in its configured brain host.'); return;}
+  if (!window.brain?.request) {state('unavailable', 'Unavailable: open this app in its configured knowledge well host.'); return;}
   const request = BrainAppHelpers.gate((...args) => window.brain.request(...args), requestsPerMinute);
   function text(tag, value, parent) {const node = document.createElement(tag); node.textContent = value; parent.append(node); return node;}
   async function load(kind, scope) {

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "conflict:schema/benchmark-result/v1",
+  "title": "Benchmark result",
+  "description": "Output of scripts/benchmark-well.py in the engine repository (#591; instances do not carry it): one run over a generated synthetic well. Timings are measurements of one machine at one moment; they are recorded, never compared or committed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "engineCommit", "store", "size", "seed", "records", "results"],
+  "properties": {
+    "schema": {"const": "benchmark-result/v1"},
+    "engineCommit": {"type": ["string", "null"], "description": "HEAD of the engine repository at run time; null outside a git checkout."},
+    "store": {"enum": ["json", "sqlite", "d1", "postgres"], "description": "Compiled read store the operations after compile were measured on (#626)."},
+    "standIn": {"type": "string", "description": "Present when the store was not the real target: a d1 run is a local SQLite handle in the D1 client shape, so its timings are sqlite timings and must not be published as D1."},
+    "size": {"enum": ["team", "department", "company", "enterprise"]},
+    "seed": {"type": "integer", "description": "Generator seed; an instance describing its own well, which has no generator, records any integer such as 0."},
+    "records": {"type": "integer", "minimum": 1, "description": "Source records the generator wrote, or the records in the instance's own well."},
+    "python": {"type": "string"},
+    "platform": {"type": "string"},
+    "results": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["operation", "size", "records", "wallSeconds"],
+        "properties": {
+          "operation": {"enum": ["compile", "load", "point_read", "neighbors", "search", "object_set", "policy_evaluation", "federation_resolve", "replica_lag", "ingest_refresh", "traceability_links", "traceability_impact", "traceability_compile", "task_context", "story_context", "writeback_proposal", "serve_open", "serve_point_read", "serve_neighbors", "serve_search"]},
+          "store": {"enum": ["json", "sqlite", "d1", "postgres"]},
+          "size": {"enum": ["team", "department", "company", "enterprise"]},
+          "records": {"type": "integer", "minimum": 1},
+          "wallSeconds": {"type": "number", "minimum": 0},
+          "peakRssMb": {"type": ["number", "null"], "description": "Process peak resident memory when the operation finished; cumulative across the operations of one run. The serve_* rows are measured in their own process, so theirs is what serving an existing store costs."},
+          "nodes": {"type": "integer", "minimum": 0},
+          "edges": {"type": "integer", "minimum": 0},
+          "queries": {"type": "integer", "minimum": 1, "description": "Calls made: point reads, neighbor reads, search queries (the pass repeats three times), object-set queries, policy evaluations, federation targets resolved, source records edited by an ingest refresh, pull requests linked or impact-resolved, or issues or story IDs sampled for context (traceability scenario, #599)."},
+          "loadSeconds": {"type": "number", "minimum": 0}
+        }
+      }
+    }
+  }
+}

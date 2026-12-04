@@ -271,6 +271,7 @@ class SQLiteDialect(AuthorityRows):
 
         self.db = connection
         self.db.row_factory = sqlite3.Row
+        self._authority_path = self._maintenance_lease = self._write_gate = self._session_gate = None
 
     @classmethod
     def capabilities(cls):
@@ -299,15 +300,21 @@ class SQLiteDialect(AuthorityRows):
                 f"({cls.json_path('body', 'request.record')},{cls.json_path('body', 'revision')})")
 
     @classmethod
-    def open(cls, path, *, readonly=False, authority=True):
+    def open(cls, path, *, readonly=False, authority=True, maintenance_lease=None):
         """Open a session. The compiled read store opens without authority pragmas."""
         import sqlite3
 
         if not authority:
             return cls(sqlite3.connect(path, isolation_level=None))
-        target = Path(path).resolve().as_uri() + "?mode=ro" if readonly else path
-        dialect = cls(sqlite3.connect(target, uri=readonly, timeout=10, isolation_level=None))
+        from authority_maintenance import authority_gate
+        gate = authority_gate(path, lease=maintenance_lease)
+        gate.__enter__()
+        dialect = None
         try:
+            target = Path(path).resolve().as_uri() + "?mode=ro" if readonly else path
+            dialect = cls(sqlite3.connect(target, uri=readonly, timeout=10, isolation_level=None))
+            dialect._authority_path, dialect._maintenance_lease = Path(path), maintenance_lease
+            dialect._session_gate = gate
             dialect.execute("PRAGMA foreign_keys=ON")
             if readonly:
                 dialect.execute("PRAGMA query_only=ON")
@@ -315,7 +322,10 @@ class SQLiteDialect(AuthorityRows):
                 dialect.execute("PRAGMA journal_mode=WAL")
                 dialect.execute("PRAGMA synchronous=FULL")
         except BaseException:
-            dialect.close()
+            if dialect is not None:
+                dialect.close()
+            else:
+                gate.__exit__(None, None, None)
             raise
         return dialect
 
@@ -324,13 +334,27 @@ class SQLiteDialect(AuthorityRows):
         """Create a new store file, never an existing one, and begin its writer transaction with `schema`."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         import sqlite3
-
-        dialect = cls(sqlite3.connect(path, isolation_level=None))
-        dialect.created = path
-        dialect.begin(write=True)
-        dialect.apply_schema(schema)
+        from authority_maintenance import authority_gate
+        gate = authority_gate(path)
+        gate.__enter__()
+        dialect, created = None, False
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            created = True
+            dialect = cls(sqlite3.connect(path, isolation_level=None))
+            dialect.created, dialect._authority_path = path, path
+            dialect._session_gate = gate
+            dialect.begin(write=True)
+            dialect.apply_schema(schema)
+        except BaseException:
+            if dialect is not None:
+                dialect.close()
+            else:
+                gate.__exit__(None, None, None)
+            if created:
+                path.unlink()
+            raise
         return dialect
 
     def discard(self):
@@ -355,7 +379,20 @@ class SQLiteDialect(AuthorityRows):
             raise StoreError("schema ends with an incomplete statement")
 
     def close(self):
-        self.db.close()
+        try:
+            self.db.close()
+        finally:
+            try:
+                self._release_write_gate()
+            finally:
+                gate, self._session_gate = self._session_gate, None
+                if gate is not None:
+                    gate.__exit__(None, None, None)
+
+    def _release_write_gate(self):
+        gate, self._write_gate = self._write_gate, None
+        if gate is not None:
+            gate.__exit__(None, None, None)
 
     def execute(self, sql, parameters=()):
         return self.db.execute(sql, parameters)
@@ -372,13 +409,33 @@ class SQLiteDialect(AuthorityRows):
         return self.db.in_transaction
 
     def begin(self, *, write=False):
-        self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        gate = None
+        if write and self._authority_path is not None:
+            from authority_maintenance import authority_gate
+            gate = authority_gate(self._authority_path, lease=self._maintenance_lease)
+            gate.__enter__()
+        try:
+            self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        except BaseException:
+            if gate is not None:
+                gate.__exit__(None, None, None)
+            raise
+        if gate is not None:
+            self._write_gate = gate
 
     def commit(self):
-        self.db.execute("COMMIT")
+        try:
+            self.db.execute("COMMIT")
+        finally:
+            if not self.db.in_transaction:
+                self._release_write_gate()
 
     def rollback(self):
-        self.db.execute("ROLLBACK")
+        try:
+            self.db.execute("ROLLBACK")
+        finally:
+            if not self.db.in_transaction:
+                self._release_write_gate()
 
     def savepoint(self, name):
         self.db.execute(f"SAVEPOINT {name}")
@@ -805,6 +862,11 @@ CREATE TABLE deliveries (consumer VARCHAR(768) PRIMARY KEY, sequence BIGINT NOT 
         return bool(self.db.raw.server_status & self.module().constants.SERVER_STATUS.SERVER_STATUS_IN_TRANS)
 
     def begin(self, *, write=False):
+        if not write:
+            # WITH CONSISTENT SNAPSHOT alone does not change READ COMMITTED.
+            # Length preflights and subsequent bodies must share one snapshot,
+            # regardless of the server/session default isolation level.
+            self.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         self.execute("START TRANSACTION" if write else "START TRANSACTION WITH CONSISTENT SNAPSHOT")
         if write:
             self.execute(self.WRITER_LOCK)

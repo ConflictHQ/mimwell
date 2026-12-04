@@ -217,9 +217,11 @@ def build(schema_path: str = SCHEMA) -> OrderedDict:
         # The artifact schema's own writability declaration (#38). The Worker
         # and the in-portal editor combine it with `mutability` (anchor kinds are
         # never writable) instead of keeping a parallel list of editable types.
-        # Current writers use x-mimwell; read the released x-conflict marker
-        # until the identifier deprecation window closes.
-        marker = aschema.get("x-mimwell", aschema.get("x-conflict")) or {}
+        # A retired x-conflict marker is refused; make migrate-identifiers renames it (#436).
+        if "x-conflict" in aschema:
+            raise SystemExit(f"gen-kinds: the schema for {artifact} uses the retired x-conflict marker; "
+                             "run make migrate-identifiers to rename it x-mimwell")
+        marker = aschema.get("x-mimwell") or {}
         entry["editable"] = marker.get("editable") is True
         key, props = _records(aschema)
         if key is None:

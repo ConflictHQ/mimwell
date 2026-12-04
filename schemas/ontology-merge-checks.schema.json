@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ontology-merge-checks.schema.json",
+  "title": "Ontology merge-check report (#571)",
+  "description": "One result per merge check run on an ontology proposal by scripts/ontology-merge-checks.py. The report is blocked when any check fails. Carries no clock; the same proposal gives the same bytes.",
+  "type": "object",
+  "required": ["format", "proposalId", "semver", "base", "branch", "status", "checks"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "ontology-merge-checks/v1" },
+    "proposalId": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
+    "semver": { "enum": ["patch", "minor", "major"], "description": "The highest class among the proposal's tasks." },
+    "base": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" },
+    "branch": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" },
+    "status": { "enum": ["pass", "blocked"] },
+    "checks": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 5,
+      "items": { "$ref": "#/$defs/check" }
+    }
+  },
+  "$defs": {
+    "check": {
+      "type": "object",
+      "required": ["id", "status", "summary", "details"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "enum": ["compose", "recompile", "semver", "migration-plan", "compatibility"] },
+        "status": { "enum": ["pass", "fail", "skipped"] },
+        "summary": { "type": "string", "minLength": 1 },
+        "details": { "type": "array", "items": { "type": "string" } },
+        "records": {
+          "description": "recompile only: every node or edge that fails under the branch ontology, by id.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["record", "problems"],
+            "additionalProperties": false,
+            "properties": {
+              "record": { "type": "string", "minLength": 1 },
+              "problems": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "conformance": { "type": "object", "description": "migration-plan only, on a major proposal: the before/after conformance evidence of the adopted authority, made on a copy (`{\"adopted\": false}` when the well adopts none)." },
+        "report": { "type": "object", "description": "compatibility only: the brain-upgrade.py report between the base and branch trees, attached whole." }
+      }
+    }
+  }
+}

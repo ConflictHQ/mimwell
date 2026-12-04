@@ -11,6 +11,7 @@ import sys
 from knowledge_store import (
     ROOT, DB_VERSION, LOCAL_DRIVERS, Contract, CutoverLoss, FileReference, StoreError, adopted_authority,
     atomic_projection, authority_class, blob_store_for, cell_name, conformance, cutover, example_bundle, private_path,
+    selected_record_authority,
     resolve_store_dsn, resume, vector_store_for,
 )
 from sql_dialect import driver_errors
@@ -82,6 +83,8 @@ def main(argv=None):
             "conformance",
         ],
     )
+    parser.add_argument("--collection-authority", action="store_true",
+                        help="explicitly select the private Studio collection route, not the global authority")
     parser.add_argument("arguments", nargs="*")
     args = parser.parse_args(argv)
     store = target = vectors = None
@@ -106,7 +109,9 @@ def main(argv=None):
             print(text, end="")
             return 0 if receipt["result"] == "green" else 1
         settings = json.loads((args.root / "client.config.json").read_text())
-        config = adopted_authority(settings)
+        if args.collection_authority and "collectionAuthority" not in (settings.get("brain") or {}):
+            raise StoreError("Studio collection authority is not configured")
+        config = selected_record_authority(settings) if args.collection_authority else adopted_authority(settings)
         if config is None:
             raise StoreError("brain.authority is not configured")
         actor = config["principalsByUid"].get(str(os.geteuid()))
@@ -188,7 +193,8 @@ def main(argv=None):
                     if config["binding"] not in store.contract.legacy_bindings:
                         raise StoreError("migrated authority differs from adopted binding")
                     # Schema 11 leaves the driver out of the binding: move the adopted pin once.
-                    settings["brain"]["authority"]["binding"] = store.contract.binding
+                    selection_key = "collectionAuthority" if args.collection_authority else "authority"
+                    settings["brain"][selection_key]["binding"] = store.contract.binding
                     (args.root / "client.config.json").write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
                     result["binding"] = store.contract.binding
             else:
@@ -196,6 +202,10 @@ def main(argv=None):
                 store = adapter(path, expected_binding=config["binding"])
                 if store.contract.authority != config["store"]:
                     raise StoreError("brain.authority.store is not the contract's authority store")
+                if args.collection_authority:
+                    from brain_storage_admission import load_registration, _selected_authority_path
+                    selected_record_authority(settings, store.contract)
+                    _selected_authority_path(args.root, store, load_registration(args.root, required=True))
                 if command == "describe":
                     result = store.describe(actor)
                 elif command == "inspect":

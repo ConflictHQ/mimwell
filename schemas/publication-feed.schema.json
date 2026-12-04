@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "conflict:schema/publication-feed/v1",
+  "title": "Publication feed: what one well is willing to publish",
+  "description": "Written by scripts/publication-feed.py after the well's own publication policy (publishes, withholds, access restrictions) has run; nothing outside the policy enters it. `index` lists every currently published id with its content digest. With `since` null, `records` is the full set; otherwise it holds records new or changed since that revision and `withdrawn` the ids published then and not now. With `parent`, the feed was narrowed to that parent's enrollment as well. Paging: when the generator was given a page size, `records` is one slice of the full record list in ascending id order and `next` is an opaque cursor for the following slice; `index` and `withdrawn` are complete on every page.",
+  "type": "object",
+  "required": ["format", "origin", "since", "publishes", "index", "records", "withdrawn"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "publication-feed/v1"},
+    "origin": {
+      "type": "object", "required": ["id", "revision"], "additionalProperties": false,
+      "properties": {"id": {"type": "string", "minLength": 1}, "revision": {"type": "string", "minLength": 1}}
+    },
+    "parent": {"type": "string", "pattern": "^[^:]+:[^:]+$", "description": "Scope address of the parent whose enrollment narrowed this feed; absent when only the well policy applied."},
+    "since": {"type": ["string", "null"], "minLength": 1},
+    "publishes": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "index": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["id", "digest"], "additionalProperties": false,
+        "properties": {"id": {"type": "string", "minLength": 1}, "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}
+      }
+    },
+    "records": {"type": "array", "items": {"$ref": "#/$defs/record"}},
+    "withdrawn": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "seal": {
+      "type": "object", "required": ["algorithm", "keyId", "sequence", "sealed", "value"], "additionalProperties": false,
+      "description": "The child's seal (brain-envelope-seal/v1, as brain-publish-up.py export makes it) over the brain-publication/v1 envelope that the feed's full published record set makes. Only on the first page of a sealed feed; the importer carries it into the envelope and the parent's intake verifies it.",
+      "properties": {"algorithm": {"type": "string", "minLength": 1}, "keyId": {"type": "string", "minLength": 1},
+                     "sequence": {"type": "integer", "minimum": 1}, "sealed": {"type": "string", "minLength": 1},
+                     "value": {"type": "string", "minLength": 1}}
+    },
+    "nodeKinds": {
+      "type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true,
+      "description": "The compiled node kinds the sealed envelope names (its manifest nodeKinds), sorted. Only on the first page of a sealed feed. The importer derives the kinds from the parent's schema and refuses the feed when they differ, so the child's and the parent's kind ids cannot drift apart unnoticed."
+    },
+    "next": {"type": ["string", "null"], "description": "Opaque continuation cursor: a consumer must not parse it, only hand it back to the generator (--cursor) to get the next slice of `records`. It is valid only for the revision, parent, previous feed and record set that produced it; any other cursor is refused. Null (or absent) on the last page, and on an unpaged feed."}
+  },
+  "$defs": {
+    "record": {
+      "type": "object",
+      "required": ["id", "kind", "markings", "links"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1},
+        "title": {"type": "string"},
+        "text": {"type": "string"},
+        "owner": {"type": "string"},
+        "status": {"type": "string"},
+        "durability": {"type": "string"},
+        "data": {"type": "object"},
+        "markings": {"type": "array", "items": {"type": "string"}},
+        "provenance": {"type": "object", "required": ["source"], "properties": {"source": {}}, "additionalProperties": false},
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["rel", "target"], "additionalProperties": false,
+            "properties": {"rel": {"type": "string"}, "target": {"type": "string", "minLength": 1},
+                           "scope": {"const": "parent", "description": "Present when `target` is an id the parent well already holds, not a record of this feed (#592). The parent resolves it by id and refuses the import when the target is absent or not visible to it."}}
+          }
+        }
+      }
+    }
+  }
+}

@@ -226,6 +226,15 @@
               "null"
             ],
             "minLength": 1
+          },
+          "mutability": {
+            "enum": ["slow", "anchor"],
+            "description": "Only for kind ontology-layer: the layer's mutability tier."
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Only for kind ontology-layer: the raw SHA-256 the protected layer is pinned to."
           }
         },
         "required": [

@@ -1,7 +1,7 @@
 # Edition boundaries
 
 The candidate ships the portal renderers (including the Easy view, the purpose
-home and the opt-in sensemaking workbench), the brain app platform, ontology
+home and the opt-in sensemaking workbench), the knowledge well app platform, ontology
 profiles/schemas, artifact generators and their Python dependencies. `make build` produces empty
 search, plan and graph projections from the selected source tree. `make test`
 checks those projections, registry use and portal asset wiring.
@@ -28,5 +28,5 @@ it never pushes, imports the master's history, copies releases/issues or changes
 the master's visibility.
 
 The engine's primitive design documents are not shipped. The README summarizes how
-to enable sensemaking and scaffold a brain app; the brain app host needs its own
+to enable sensemaking and scaffold a knowledge well app; the knowledge well app host needs its own
 authenticated deployment and is not part of the empty portal smoke test.

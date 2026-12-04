@@ -13,6 +13,10 @@
     "questions"
   ],
   "properties": {
+    "identity": {
+      "enum": ["title", "id"],
+      "description": "How records compile to node ids. \"title\" (default) slugs the title; \"id\" slugs each record's explicit id, which then stays stable across retitles. Changing it on an existing brain is an identifier migration."
+    },
     "$comment": {
       "type": "string"
     },
@@ -29,6 +33,11 @@
         ],
         "additionalProperties": false,
         "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+            "description": "Optional stable identity. Used for the node id when the document declares \"identity\": \"id\"."
+          },
           "question": {
             "type": "string",
             "minLength": 1

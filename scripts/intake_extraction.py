@@ -152,12 +152,13 @@ def pdf_text(executable, raw, *, timeout, max_output, library_directories=()):
                 process.stderr.close()
 
 
-def extract_capture(boundary_factory, registration, capsule, *, expected_sha256, profile, log):
+def extract_capture(boundary_factory, registration, capsule, *, expected_sha256, profile, log, vaultize=None):
     """Explicit host execution of a protected capture, with fresh output authorization.
 
     Factories reload current policy/time/scopes. They must not reuse a stale
     boundary. The caller must protect the returned representation like its source;
     this operation supplies neither publication nor destination write permission.
+    `vaultize`, when given, maps each segment's text before it is returned (#775).
     """
     if not callable(boundary_factory) or not callable(log):
         raise ExtractionError('Invalid extraction host')
@@ -225,6 +226,14 @@ def extract_capture(boundary_factory, registration, capsule, *, expected_sha256,
             segments = [{'locator': {'kind': 'page', 'number': n}, 'text': page}
                         for n, page in enumerate(pages, 1)]
             coverage = 'pdf-text-layer'
+        if vaultize is not None:
+            # Opt-in (#775): secret-shaped values leave the representation for the vault. A refusal
+            # (no vault capability, no key) fails the extraction rather than accepting plaintext.
+            try:
+                for segment in segments:
+                    segment['text'] = vaultize(segment['text'])
+            except Exception as exc:
+                raise ExtractionError('Secret vaulting failed') from exc
         elapsed = (time.monotonic() - started) * 1000
         current = boundary_factory()
         if (not isinstance(current, ReadBoundary) or current.actor != initial.actor

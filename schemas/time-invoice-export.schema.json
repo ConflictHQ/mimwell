@@ -1,0 +1,171 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "time-invoice-export.schema.json",
+ "title": "Time entry and invoice summary export rows",
+ "description": "The generic export shape scripts/business-pack-import.py reads for business.time_entry (--time-entries) and business.invoice_summary (--invoices) (#598). A file is a JSON array of rows, a page `{\"data\": [...]}` or `{\"results\": [...]}`, or a CSV whose header row names these columns. In CSV every cell is text: hours and amounts are decimal numbers, billable is `true` or `false`, an empty cell is a missing value. Unknown columns are ignored. Money is a decimal number in the invoice's currency (not cents); `person` is a personal field. The file is the complete set of rows to keep: a row missing from a later export is deleted. This schema holds one definition per export, under $defs; a file is an array of rows of one of them.",
+ "$defs": {
+  "timeEntry": {
+   "type": "object",
+   "required": [
+    "id",
+    "date",
+    "hours"
+   ],
+   "properties": {
+    "id": {
+     "type": [
+      "string",
+      "integer"
+     ],
+     "description": "Primary key in the source system; stored as the record id time-entry-<id>."
+    },
+    "date": {
+     "type": "string",
+     "format": "date",
+     "description": "The day the time was spent, YYYY-MM-DD."
+    },
+    "hours": {
+     "type": "number",
+     "minimum": 0
+    },
+    "person": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Who spent the time, as a name or an id. Personal: marked confidential."
+    },
+    "client": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "project": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "task": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "notes": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "billable": {
+     "type": "boolean",
+     "description": "Default true when absent."
+    },
+    "billable_rate": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "description": "Money per hour. Marked confidential."
+    },
+    "invoice": {
+     "type": [
+      "string",
+      "integer",
+      "null"
+     ],
+     "description": "The id (the invoice export's `id`) of the invoice that billed the entry."
+    },
+    "system": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Name of the exporting system. Default `export`."
+    }
+   }
+  },
+  "invoiceSummary": {
+   "type": "object",
+   "required": [
+    "id",
+    "number"
+   ],
+   "properties": {
+    "id": {
+     "type": [
+      "string",
+      "integer"
+     ],
+     "description": "Primary key in the source system; stored as the record id invoice-<id>."
+    },
+    "number": {
+     "type": "string"
+    },
+    "client": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "status": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "The system's own status word, for example draft, open, paid or closed."
+    },
+    "currency": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "issue_date": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "format": "date"
+    },
+    "due_date": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "format": "date"
+    },
+    "paid_date": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "format": "date"
+    },
+    "amount": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "description": "Invoice total. Money: marked confidential."
+    },
+    "balance_due": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "description": "Money still owed. Marked confidential."
+    },
+    "system": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Name of the exporting system. Default `export`."
+    }
+   }
+  }
+ }
+}

@@ -27,7 +27,7 @@
 
   function run(q, data, host) {
     var ts = terms(q);
-    if (!ts.length && global.KBEasyView && global.KBEasyView.current() === 'easy') { host.innerHTML = '<p>Find information in this brain, or ask the assistant using the same question.</p>'; return; }
+    if (!ts.length && global.KBEasyView && global.KBEasyView.current() === 'easy') { host.innerHTML = '<p>Find information in this knowledge well, or ask the assistant using the same question.</p>'; return; }
     if (!ts.length) { host.innerHTML = '<div class="ks-state"><div class="ks-state-title">Type to search</div><div>Results are labelled by the resolution that answered.</div></div>'; return; }
     var nodes = (data.brain && data.brain.nodes) || [], edges = (data.brain && data.brain.edges) || [];
     var byId = {}; nodes.forEach(function (n) { byId[n.id] = n; });
@@ -72,7 +72,7 @@
     results.setAttribute('aria-live', 'polite');
     var ask = document.createElement('button'); ask.type = 'button'; ask.textContent = 'Ask the assistant';
     ask.onclick = function () {
-      if (!global.__kbBubble) { results.textContent = 'The assistant is unavailable here. You can still search this brain.'; return; }
+      if (!global.__kbBubble) { results.textContent = 'The assistant is unavailable here. You can still search this knowledge well.'; return; }
       global.dispatchEvent(new CustomEvent('kb-ask', {detail:{question:input.value}}));
     };
     input.after(ask);

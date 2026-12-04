@@ -17,6 +17,8 @@ import os
 from pathlib import Path
 import re
 
+from knowledge_paths import knowledge_excluded
+from markings import MARKINGS
 from tracker_refresh import strict
 
 KINDS = {'docs': ('doc', 'Doc'), 'wiki': ('wiki-page', 'WikiPage'), 'issues': ('issue', 'Issue'),
@@ -66,7 +68,8 @@ def _included(relative, knowledge):
     skip = _strings(knowledge.get('skipNames', []), 'skipNames')
     excluded = _strings(knowledge.get('excludeFromBrain', []), 'excludeFromBrain')
     return (Path(relative).name.lower() not in {s.lower() for s in skip}
-            and not any(fnmatch.fnmatchcase(relative, pattern) for pattern in excluded))
+            and not any(fnmatch.fnmatchcase(relative, pattern) for pattern in excluded)
+            and not knowledge_excluded(relative, knowledge))
 
 
 def _directories(root, knowledge, adapter):
@@ -78,10 +81,17 @@ def _directories(root, knowledge, adapter):
         if not isinstance(source, dict):
             raise ValueError('source adapters: invalid knowledge source')
         relative = source.get('path')
-        if isinstance(relative, str) and relative.rstrip('/').split('/')[-1] == adapter:
+        if not isinstance(relative, str):
+            continue
+        # An explicit `adapter` selects any directory; otherwise the directory's
+        # final segment names it (knowledge/docs -> docs).
+        selected = source.get('adapter', relative.rstrip('/').split('/')[-1])
+        if selected == adapter:
             recursive = source.get('recursive', adapter == 'docs')
             if not isinstance(recursive, bool):
                 raise ValueError('source adapters: recursive must be boolean')
+            if relative == '.' and recursive:
+                raise ValueError('source adapters: the brain root can only be selected non-recursively')
             declared.append((relative, recursive))
     return declared or [(f'knowledge/{adapter}', adapter == 'docs')]
 
@@ -89,7 +99,7 @@ def _directories(root, knowledge, adapter):
 def _markdown(root, knowledge, adapter, frontmatter, first_prose):
     paths = set()
     for relative, recursive in _directories(root, knowledge, adapter):
-        directory = _path(root, relative)
+        directory = root if relative == '.' else _path(root, relative)
         if not _included(relative, knowledge):
             continue
         if not directory.exists():
@@ -104,12 +114,12 @@ def _markdown(root, knowledge, adapter, frontmatter, first_prose):
 
         for current, dirs, files in os.walk(directory, followlinks=False, onerror=onerror):
             retained = []
-            for name in sorted(dirs):
+            for name in sorted(dirs) if recursive else []:
                 rel = (Path(current) / name).relative_to(root).as_posix()
                 if _included(rel, knowledge):
                     _path(root, rel)
                     retained.append(name)
-            dirs[:] = retained if recursive else []
+            dirs[:] = retained
             for name in sorted(files):
                 rel = (Path(current) / name).relative_to(root).as_posix()
                 if name.lower().endswith('.md') and _included(rel, knowledge):
@@ -213,7 +223,49 @@ def _optional(row, field, kind):
     return value
 
 
-def _github(root, knowledge):
+def _github_text(row):
+    """Body, then each conversation comment, when the mirror stores full content."""
+    body, thread = row.get('body'), row.get('thread')
+    if body is not None and not isinstance(body, str):
+        raise ValueError('source adapters: github body must be a string')
+    if thread is not None and (not isinstance(thread, list) or any(
+            not isinstance(c, dict) or not isinstance(c.get('body'), str)
+            or any(c.get(k) is not None and not isinstance(c[k], str) for k in ('author', 'createdAt'))
+            for c in thread)):
+        raise ValueError('source adapters: github thread must be an array of comments')
+    parts = [body.strip()] if body and body.strip() else []
+    for comment in thread or []:
+        if comment['body'].strip():
+            parts.append(f"{comment.get('author') or 'unknown'} ({comment.get('createdAt') or 'undated'}):\n"
+                         f"{comment['body'].strip()}")
+    return '\n\n'.join(parts)
+
+
+def _github_markings(block):
+    """(source level, {repo: level}, {label: level}) from the `github` config block."""
+    block = block if isinstance(block, dict) else {}
+    source = block.get('marking')
+    per = block.get('markings') or {}
+    if source is not None and source not in MARKINGS:
+        raise ValueError(f'source adapters: github.marking must be one of {", ".join(MARKINGS)}')
+    if not isinstance(per, dict) or set(per) - {'repos', 'labels'}:
+        raise ValueError('source adapters: github.markings may hold only repos and labels')
+    maps = []
+    for key in ('repos', 'labels'):
+        mapping = per.get(key) or {}
+        if not isinstance(mapping, dict) or any(v not in MARKINGS for v in mapping.values()):
+            raise ValueError(f'source adapters: github.markings.{key} must map names to marking levels')
+        maps.append(mapping)
+    # GitHub label names are case-insensitive.
+    return source, maps[0], {name.casefold(): level for name, level in maps[1].items()}
+
+
+def _strictest(*levels):
+    present = [level for level in levels if level is not None]
+    return max(present, key=MARKINGS.index) if present else None
+
+
+def _github(root, knowledge, block=None):
     """app/github.json -> Repository, Milestone, Issue and PullRequest nodes."""
     if not _included(GITHUB_MIRROR, knowledge):
         return []
@@ -222,6 +274,7 @@ def _github(root, knowledge):
         if strict():
             raise ValueError('source adapters: selected GitHub mirror unavailable')
         return []
+    source_marking, repo_markings, label_markings = _github_markings(block)
     mirror = _json(path)
     if not isinstance(mirror, dict) or mirror.get('format') != GITHUB_FORMAT:
         raise ValueError(f'source adapters: {GITHUB_MIRROR} must declare format {GITHUB_FORMAT}')
@@ -235,6 +288,12 @@ def _github(root, knowledge):
             raise ValueError(f"source adapters: conflicting duplicate identity {node['id']}")
         nodes[node['id']] = node
 
+    def mark(node, repo, labels=()):
+        level = _strictest(source_marking, repo_markings.get(repo), *(label_markings.get(name.casefold()) for name in labels))
+        if level is not None:
+            node['marking'] = level
+        add(node)
+
     for entry in repos:
         if not isinstance(entry, dict):
             raise ValueError('source adapters: github repository entry must be an object')
@@ -242,12 +301,12 @@ def _github(root, knowledge):
         if not REPO_RE.fullmatch(repo):
             raise ValueError('source adapters: github repo needs an owner/name identity')
         visibility = _optional(entry, 'visibility', str)
-        add({'id': f'repo:{repo}', 'kind': 'Repository', 'title': repo, 'source': GITHUB_MIRROR,
-             'durability': 'durable-logic', 'origin': 'extracted',
-             'data': {k: v for k, v in {'repo': repo, 'url': _optional(entry, 'url', str),
-                                        'visibility': visibility,
-                                        'archived': _optional(entry, 'archived', bool)}.items()
-                      if v is not None}})
+        mark({'id': f'repo:{repo}', 'kind': 'Repository', 'title': repo, 'source': GITHUB_MIRROR,
+              'durability': 'durable-logic', 'origin': 'extracted',
+              'data': {k: v for k, v in {'repo': repo, 'url': _optional(entry, 'url', str),
+                                         'visibility': visibility,
+                                         'archived': _optional(entry, 'archived', bool)}.items()
+                       if v is not None}}, repo)
         for row in entry.get('milestones') or []:
             number = _record(row, 'number', int)
             node = {'id': f'milestone:{repo}#{number}', 'kind': 'Milestone',
@@ -258,7 +317,7 @@ def _github(root, knowledge):
                                                'visibility': visibility}.items() if v is not None}}
             if row.get('state'):
                 node['status'] = row['state']
-            add(node)
+            mark(node, repo)
         for kind, prefix, compiled in (('issues', 'issue', 'Issue'), ('pulls', 'pr', 'PullRequest')):
             rows = entry.get(kind) or []
             if not isinstance(rows, list):
@@ -292,11 +351,14 @@ def _github(root, knowledge):
                     data.update(draft=row.get('draft'), reviewDecision=row.get('reviewDecision'),
                                 checks=row.get('checks'), base=row.get('base'), head=row.get('head'),
                                 merged=row.get('mergedAt'), closes=row.get('closes') or None,
-                                references=row.get('references') or None)
+                                references=row.get('references') or None, comments=row.get('comments'))
                 node = {'id': f'{prefix}:{repo}#{number}', 'kind': compiled,
                         'title': _optional(row, 'title', str) or f'{repo}#{number}',
                         'source': GITHUB_MIRROR, 'durability': 'point-in-time', 'origin': 'extracted',
                         'data': {k: v for k, v in data.items() if v is not None}}
+                text = _github_text(row)
+                if text:
+                    node['text'] = text
                 # Boards are in configured order; the last listed one wins, as in
                 # gen-issues.py, so switching adapters keeps each issue's status.
                 board = next((p.get('status') for p in reversed(projects) if p.get('status')), None)
@@ -311,7 +373,7 @@ def _github(root, knowledge):
                 owner = row.get('author') if kind == 'pulls' else (assignees[0] if assignees else None)
                 if owner:
                     node['owner'] = owner
-                add(node)
+                mark(node, repo, labels)
     return [nodes[key] for key in sorted(nodes)]
 
 
@@ -440,7 +502,7 @@ def compile_selected(root, registry, *, frontmatter, first_prose):
         if name == 'issues':
             nodes.extend(_issues(root, knowledge))
         elif name == 'github':
-            nodes.extend(_github(root, knowledge))
+            nodes.extend(_github(root, knowledge, config.get('github')))
         elif name == 'activity':
             nodes.extend(_activity(root, knowledge))
         else:

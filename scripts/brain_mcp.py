@@ -42,6 +42,14 @@ A legacy brain may use anonymous access only when
 the operator explicitly selects public-only mode. Setting only some verifier
 settings refuses to start. The token is never logged or echoed.
 
+Mirrors (#970). BRAIN_STATIC_MIRROR_SUBJECTS lists app subjects (`app:<guid>`)
+that may GET the published app/brain.json, brain-schema.json and
+client.config.json whole, `access` block included, at /mcp/mirror/<file>: a
+read-only copy that applies the access rules per caller itself. Identity there
+is the verified token's subject only, never the edge assertion or an identity
+header. A brain whose records a mirror could not protect (an adopted or
+collection authority, an access policy in lockdown, markings) is not mirrored.
+
 Typed GUID read principals require both BRAIN_MCP_TYPED_PRINCIPALS=true and a
 host-configured BRAIN_MCP_EXPECTED_ORG_GUID. They affect only the read gate by
 default. An operator may separately map verified app/agent subjects to existing
@@ -64,6 +72,7 @@ Factory for gunicorn: `brain_mcp:create_application()`.
 from __future__ import annotations
 
 from array import array
+from datetime import datetime, timezone
 from collections.abc import Mapping
 from copy import deepcopy
 from functools import cached_property
@@ -84,9 +93,22 @@ from urllib.parse import parse_qsl
 
 import access_gate
 import brain_token
+import audit_buffer
+import capabilities
+import kind_map
+import marking_release
+import markings
+import mcp_action_wiring
+import mcp_objects
 import metric_executor
+import object_sets
 import public_status
-from context_host import _read_raw, decode
+import revision_stamp
+import status_relationships
+import traceability
+import traceability_impact
+from context_bundle import ContextError
+from context_host import _read_raw, decode, read_pinned
 from context_search import FIELDS, score_record, terms
 from knowledge_operations import StoreError, load_host, private_path, private_store_path
 from record_sources import record_slug
@@ -105,6 +127,10 @@ _TYPED_NATIVE_SUBJECT = re.compile(
     r"(?:app|agent):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z"
 )
 NATIVE_RECORD_PATH = "/.well-known/mimwell/native-record"
+# A mirror app reads these published files whole, under its verified app token (#970).
+MIRROR_PREFIX = "/mcp/mirror/"
+MIRROR_FILES = frozenset({"app/brain.json", "brain-schema.json", "client.config.json"})
+_MIRROR_SUBJECT = re.compile(r"app:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 CITATION_PATH = "/.well-known/mimwell/citation"
 DEFAULT_MAX_DOC_CHARS = 300000
 SUMMARY_CHARS = 300
@@ -122,17 +148,32 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 # through the record tools instead of the raw file.
 _SERVER_ONLY = frozenset({"client.config.json", "app/brain-meta.json", "app/brain-manifest.json"})
 SOURCE_RECEIPT_PATH = Path("/opt/brain/private/source-receipt.json")
+# Operator override (#636): reader -> marking level (markings.load_clearance), a private
+# file, never served. `access.clearance` in client.config.json is the source; a reader gets
+# the higher of the two levels. A missing file is the normal case.
+CLEARANCE_PATH = Path(os.environ.get("BRAIN_CLEARANCE_PATH") or "/opt/brain/private/clearance.json")
+# Served artifacts that carry whole records; redacted per caller when markings are declared.
+MARKED_RECORD_ARTIFACTS = frozenset({"app/brain.json", "app/knowledge_graph.json"})
+# redact-served.py (#588) keeps the full compiled artifacts here, never served; the server
+# reads the full graph from it when it exists, so a reader's clearance still works.
+SERVED_FULL = "_internal/served-full"
+# The standard image keeps the same directory here (root-owned, outside the published tree),
+# copied by its build stage from the source tree's _internal/served-full.
+SERVED_FULL_IMAGE_PATH = Path(os.environ.get("BRAIN_SERVED_FULL_PATH") or "/opt/brain/private/served-full")
+
+
+def _is_served_full(path):
+    """True for a path inside the full-copy directory, which is never served or read as a document."""
+    parts = [p for p in str(path).replace("\\", "/").split("/") if p not in ("", ".")]
+    return [p.lower() for p in parts[:2]] == ["_internal", "served-full"]
+
+
 SOURCE_RECEIPT_OWNER_UID = 0
 SOURCE_ARTIFACT_MANIFEST_PATH = Path("/opt/brain/private/source-artifacts.json")
 
-# The Worker read tools each MCP tool serves the data of (worker.js TOOLS).
-TOOL_SOURCES = {
-    "search_records": ("search_graph", "search_knowledge"),
-    "read_record": ("search_graph", "read_doc"),
-    "list_definitions": ("search_graph",),
-    "resolve_metric": ("search_graph",),
-    "run_metric": ("search_graph",),
-}
+# The Worker read tools each MCP tool serves the data of (worker.js TOOLS). The one table
+# lives in scripts/capabilities.py: the policy domain cannot import this host module (#673).
+TOOL_SOURCES = capabilities.TOOL_SOURCES
 _READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 TOOLS = {
     "search_records": {
@@ -188,6 +229,44 @@ TOOLS = {
             "filters": {"type": "object", "maxProperties": 32},
             "grain": {"type": "string", "enum": ["day", "week", "month", "quarter", "year"]},
             "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100}}},
+    },
+    "query_objects": {
+        "title": "Query typed objects",
+        "description": ("Run an object-set query: start from a kind, filter on typed properties, follow links, "
+                        "sort, page or aggregate. Only records, links and properties you may read are visible, "
+                        "so counts and traversals cover only those. Pass next_cursor back as query.cursor."),
+        "inputSchema": {"type": "object", "additionalProperties": False, "required": ["query"], "properties": {
+            "query": {"type": "object", "description": "An object-set-query/v1 document: from, traverse, "
+                                                         "sort, limit, cursor or aggregate."}}},
+    },
+    "task_context": {
+        "title": "Task context for a story",
+        "description": ("The bounded context to read before working on a GitHub issue: the issue, the stories it "
+                        "implements, the pull requests that reference it, the modules and symbols they touched, and the "
+                        "specs and decisions those reference (plus infrastructure resources and services where the "
+                        "brain traces impact). Given a story id (spec:<id>) instead, the story and the issues that "
+                        "implement it. Only records you may read are included; one you cannot see reads as absent."),
+        "inputSchema": {"type": "object", "additionalProperties": False, "required": ["story"], "properties": {
+            "story": {"type": "string", "minLength": 1, "maxLength": 128,
+                      "description": "An issue number, 'gh-issue-<n>' or 'github.issue:gh-issue-<n>', "
+                                     "or a story id 'spec:<id>'."},
+            "limits": {"type": "object", "maxProperties": 16,
+                       "additionalProperties": {"type": "integer", "minimum": 1,
+                                                "maximum": object_sets.MAX_LIMIT - 1},
+                       "description": "Caps per section, e.g. {\"symbols\": 50}; unnamed sections keep "
+                                      "their defaults."}}},
+    },
+    "run_action": {
+        "title": "Run a declared action",
+        "description": ("Run a declared action type against one record as you. A direct action applies the "
+                        "change; a proposal action only submits it for review. A refused action changes "
+                        "nothing and returns its refusal codes. Every run is receipted."),
+        "inputSchema": {"type": "object", "additionalProperties": False, "required": ["action", "target"],
+                        "properties": {
+            "action": {"type": "string", "minLength": 1, "maxLength": 256},
+            "target": {"type": "string", "minLength": 1, "maxLength": 512,
+                       "description": "The id of the record to act on."},
+            "parameters": {"type": "object", "description": "Values for the action's declared parameters."}}},
     },
     "propose_change": {
         "title": "Propose a reviewed change",
@@ -274,6 +353,30 @@ def _log(event, **fields):
 
 def _fold(value):
     return unicodedata.normalize("NFKC", value).casefold() if isinstance(value, str) else ""
+
+
+def _is_vault_path(path):
+    """A vault object's path (#775): the vault/ directory or a *.vault.json file, wherever it sits."""
+    folded = _fold(path).replace("\\", "/").lstrip("/")
+    return folded.startswith("vault/") or folded.endswith(".vault.json")
+
+
+def _is_vault_json(raw):
+    """Whether served bytes are a vault object under some other name."""
+    if len(raw) > MAX_BODY_BYTES:  # a vault object is a few hundred bytes
+        return False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and _fold(data.get("kind")) == "vault"
+
+
+def _is_vault_node(node):
+    """A record that is, or is sourced from, a vault object. No read path returns one, whoever asks (#775)."""
+    if not isinstance(node, Mapping):
+        return False
+    return _fold(node.get("kind")) == "vault" or any(_is_vault_path(p) for p in access_gate.node_paths(node))
 
 
 def _summary(value):
@@ -393,8 +496,9 @@ class TermIndex:
 class Brain:
     """The published asset set one process serves, read and indexed once at start."""
 
-    def __init__(self, root):
+    def __init__(self, root, private_root=None):
         self.root = Path(root).absolute()
+        self.private_root = Path(private_root).absolute() if private_root else self.root
         self.unreadable = []
         config = self._json("client.config.json", required=True)
         if not isinstance(config, dict):
@@ -427,6 +531,10 @@ class Brain:
             graph = None
         graph_loaded = isinstance(graph, dict)
         graph = graph if graph_loaded else {}
+        # Only the records come from the full copy; the receipts below still bind the served bytes.
+        served_graph, full = graph, self.served_full("app/brain.json", graph_raw if graph_loaded else None)
+        if full is not None:
+            graph = full
         from source_receipt import load_receipt
 
         # The receipt is optional for legacy builds. When the private image
@@ -454,9 +562,10 @@ class Brain:
         self._artifact_evidence_startup = startup_artifact_evidence
         if graph_raw is not None:
             self._observe_artifact("app/brain.json", graph_raw)
-        self.nodes = [n for n in graph.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("id"), str)]
-        self.edges = [e for e in graph.get("edges") or [] if isinstance(e, dict)
-                      and isinstance(e.get("source"), str) and isinstance(e.get("target"), str)]
+        self._set_graph(graph)
+        # The served graph's content hash: the revision of an unscoped, unredacted read (#672).
+        self.graph_sha256 = hashlib.sha256(graph_raw or b"").hexdigest()
+        self._revisions = {}
         self._brain_schema_raw = None
         self._schema_kinds = None
         pack = self._json("app/knowledge-pack.json")
@@ -466,6 +575,18 @@ class Brain:
         kinds = schema.get("kinds") if isinstance(schema, dict) else None
         self._schema_kinds = tuple(kinds) if isinstance(kinds, list) else None
         self.kinds = [k for k in kinds or [] if isinstance(k, dict) and isinstance(k.get("id"), str)]
+        # task_context is offered only where the traceability overlay is composed (#599).
+        self.traceability = any(k.get("node") == "TraceChange" for k in self.kinds)
+        self.traces_impact = any(k["id"] == "trace.impact" for k in self.kinds)
+        # Node kind -> (properties, markings) for kinds that declare either (#588).
+        self.marking_decls = marking_release.declarations(schema)
+        if full is not None and not self.marking_decls:
+            # Nothing is marked any more, so nothing would cut the full copy for a caller: serve what is published.
+            self._set_graph(served_graph)
+        # Records carry their own marking without any declaration, so redaction applies when either exists.
+        self.marked = bool(self.marking_decls) or any(
+            isinstance(n, dict) and "marking" in n for n in self.nodes)
+        self.clearance_map = markings.load_clearance(CLEARANCE_PATH) if self.marked else {}
         release = self._json("engine-release.json")
         self.version = str(release.get("version") or "0") if isinstance(release, dict) else "0"
         gate = access_gate.make_access(config.get("access"))
@@ -498,6 +619,46 @@ class Brain:
         self.artifact_evidence = MappingProxyType(
             {key: MappingProxyType(dict(value)) for key, value in startup_artifact_evidence.items()})
         del self._artifact_evidence_startup
+
+    def _set_graph(self, graph):
+        self.nodes = [n for n in graph.get("nodes") or [] if isinstance(n, dict) and isinstance(n.get("id"), str)]
+        if "collectionAuthority" in (self.config.get("brain") or {}):
+            from collection_authority import refuse_legacy_records
+            refuse_legacy_records(self.config, self.nodes)
+        self.edges = [e for e in graph.get("edges") or [] if isinstance(e, dict)
+                      and isinstance(e.get("source"), str) and isinstance(e.get("target"), str)]
+
+    def served_full(self, relative, served_raw):
+        """The full compiled artifact redact-served.py kept for `relative`, or None when the well
+        does not run that step or the copy does not belong to the served bytes. The copy is used
+        only when the receipt beside it records the SHA-256 of exactly `served_raw`; any other
+        copy is stale or foreign, is reported in `unreadable` and ignored, so the server serves
+        the served (public-level) file rather than records the served bytes do not carry."""
+        if relative not in MARKED_RECORD_ARTIFACTS or served_raw is None:
+            return None
+        name = f"{SERVED_FULL}/{Path(relative).name}"
+        places = ((self.private_root, SERVED_FULL),
+                  (SERVED_FULL_IMAGE_PATH.parent, SERVED_FULL_IMAGE_PATH.name))
+        for root, directory in places:
+            try:
+                raw = _read_raw(root, f"{directory}/{Path(relative).name}")
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                self.unreadable.append(name)
+                return None
+            try:
+                receipt = decode(_read_raw(root, f"{directory}/receipt.json"))
+                bound = isinstance(receipt, dict) and hmac.compare_digest(
+                    str(receipt.get(relative)), hashlib.sha256(served_raw).hexdigest())
+                data = decode(raw) if bound else None
+            except (OSError, ValueError):
+                data = None
+            if not isinstance(data, dict):
+                self.unreadable.append(name)
+                return None
+            return data
+        return None
 
     def _observe_artifact(self, relative, raw):
         expected = self.source_artifacts.get(relative)
@@ -546,8 +707,10 @@ class View:
     def __init__(self, brain, email, *, propose_change=None, native_actor=None, native_ids=None,
                  native_relations=None, native_nodes=None, native_root=None, identity_authorized=True,
                  native_authorize=None, correction_basis=None, native_revisions=None,
-                 suppress_metric_execution=False):
+                 suppress_metric_execution=False, run_action=None):
         self.brain, self.email, self.gate = brain, email, brain.gate
+        self.run_action = run_action
+        self.state_changed = False
         # Per-request copy: later document reads never mutate shared Brain state.
         self.artifact_evidence = dict(brain.artifact_evidence)
         self.artifact_coverage = brain.artifact_coverage
@@ -600,32 +763,81 @@ class View:
 
     def visible(self, row):
         node = self.brain.nodes[row]
-        return ((self._node_mask is None or self._node_mask[row])
+        return (not _is_vault_node(node) and (self._node_mask is None or self._node_mask[row])
                 and (self.native_ids is None or node["id"] in self.native_ids))
 
     def visible_id(self, record_id):
         row = self.brain.index.get(record_id)
         return row is not None and self.visible(row)
 
-    def node(self, record_id):
+    @cached_property
+    def revision(self):
+        """The revision this caller's answers are read from (#672).
+
+        A reader who sees the whole served graph gets its content hash. Any other reader gets
+        a hash of what they can see (the redacted records they may read, and for a native
+        view the native revisions), so the stamp never moves for changes outside their scope.
+        """
+        brain = self.brain
+        if not self.scoped and not brain.marked and not self.native_adopted and self.native_ids is None:
+            return "sha256:" + brain.graph_sha256
+        principals = self.gate._verified_identity.get()
+        key = None if self.native_adopted or self.native_ids is not None else (
+            self.email, self.clearance, tuple(sorted(principals)) if principals else ())
+        if key is not None and key in brain._revisions:
+            return brain._revisions[key]
+        digest = hashlib.sha256()
+        for node in sorted(self.nodes, key=lambda node: node["id"]):
+            digest.update(json.dumps(node, sort_keys=True, separators=(",", ":")).encode())
+            digest.update(b"\n")
+        for record_id, revision in sorted(self.native_revisions.items()):
+            if self.visible_id(record_id):
+                digest.update(json.dumps([record_id, revision]).encode())
+        value = "sha256:" + digest.hexdigest()
+        if key is not None:
+            if len(brain._revisions) >= 256:
+                brain._revisions.clear()
+            brain._revisions[key] = value
+        return value
+
+    @cached_property
+    def clearance(self):
+        granted = (self.gate.clearance_for(self.email),
+                   markings.clearance_for(self.brain.clearance_map, self.email))
+        return max(granted, key=markings.MARKINGS.index)
+
+    def redact(self, node, *, audit=True):
+        """`node` without the properties this caller's clearance does not cover.
+        The very object when nothing applies (its kind declares no markings and it carries none).
+        id and kind stay. A record that loses properties leaves one audit line (#588), unless
+        `audit` is off for an internal pass that returns nothing to the caller."""
+        trail = {"surface": "mcp", "principal": {"id": self.email or "", "kind": "person"}, "now": _now()} if audit else None
+        return marking_release.redact_node(node, self.brain.marking_decls, self.clearance, trail)
+
+    def node(self, record_id, *, raw=False, audit=True):
+        """The record as this caller may read it; `raw` is for server-side
+        execution (metrics) that never returns the record itself."""
         row = self.brain.index.get(record_id)
         if row is None or not self.visible(row):
             return None
-        return self.native_nodes.get(record_id, self.brain.nodes[row]) if self.native_adopted \
+        node = self.native_nodes.get(record_id, self.brain.nodes[row]) if self.native_adopted \
             else self.brain.nodes[row]
+        if _is_vault_node(node):
+            return None
+        return node if raw else self.redact(node, audit=audit)
 
     @cached_property
     def nodes(self):
-        return [self.node(node["id"]) for row, node in enumerate(self.brain.nodes) if self.visible(row)]
+        return [self.node(node["id"], audit=False) for row, node in enumerate(self.brain.nodes) if self.visible(row)]
 
     def documents(self, rows):
         mask = self._document_mask
-        return [row for row in rows if mask is None or mask[row]]
+        return [row for row in rows if (mask is None or mask[row])
+                and not _is_vault_path(self.brain.documents[row].get("path"))]
 
     def kind_visible(self, kind):
         if self.native_adopted:
-            node_kinds = kind.get("node") if isinstance(kind.get("node"), list) else [kind.get("node")]
-            return bool(set(node_kinds) & {node.get("kind") for node in self.nodes})
+            return bool(set(kind_map.node_kinds(kind)) & {node.get("kind") for node in self.nodes})
         if not self.scoped:
             return True
         allow = self.gate.allow_for(self.email)
@@ -635,8 +847,9 @@ class View:
         return (all(allow(p) for p in paths if isinstance(p, str))
                 and (not isinstance(artifact, str) or allow(artifact)) and not self.gate.mentions_restricted(kind, allow))
 
-    def metrics(self):
-        return [self.brain.nodes[row] for row in self.brain.metric_rows if self.visible(row)]
+    def metrics(self, *, raw=False):
+        rows = (self.brain.nodes[row] for row in self.brain.metric_rows if self.visible(row))
+        return list(rows) if raw else [self.redact(node, audit=False) for node in rows]
 
     def tools(self):
         allowed = {"search_graph": self.records_allowed, "search_knowledge": self.documents_allowed,
@@ -647,10 +860,14 @@ class View:
                 continue
             if not self.gate.tool_allowed(name, self.email) or not any(allowed[s] for s in sources):
                 continue
+            if name == "task_context" and not self.brain.traceability:
+                continue
             if name in ("resolve_metric", "run_metric") and not any(
                     self.visible(row) for row in self.brain.metric_rows):
                 continue
             names.append(name)
+        if self.run_action is not None and self.gate.tool_allowed("run_action", self.email):
+            names.append("run_action")
         if self.propose_change is not None:
             names.append("propose_change")
             if self.correction_basis is not None:
@@ -664,11 +881,12 @@ class View:
             edge = brain.edges[j]
             other, direction = (edge["target"], "out") if edge["source"] == node_id else (edge["source"], "in")
             if ((self.scoped and not self._edge_mask[j])
-                    or ((self.scoped or self.native_adopted) and not self.visible_id(other))):
+                    or ((self.scoped or self.native_adopted) and not self.visible_id(other))
+                    or (other in brain.index and _is_vault_node(brain.nodes[brain.index[other]]))):
                 continue
             if self.native_adopted and _native_edge_key(edge) not in self.native_relations.get(edge["source"], set()):
                 continue
-            neighbor = brain.nodes[brain.index[other]] if other in brain.index else {}
+            neighbor = self.redact(brain.nodes[brain.index[other]], audit=False) if other in brain.index else {}
             rows.append({"rel": str(edge.get("rel") or "related_to"), "direction": direction, "id": other,
                          "kind": neighbor.get("kind"), "title": neighbor.get("title")})
         rows.sort(key=lambda row: (row["direction"], row["rel"], row["id"]))
@@ -721,7 +939,12 @@ def search_records(view, arguments):
             node = brain.nodes[row]
             if (kind_key and _fold(node.get("kind")) != kind_key) or not view.visible(row):
                 continue
-            public_node = view.node(node["id"])
+            public_node = view.node(node["id"], audit=False)
+            if marking_release.restricts(node, brain.marking_decls):
+                # Match on what the caller can see, never the index built from raw rows.
+                matched, score = score_record(public_node, wanted)
+                if not matched:
+                    continue
             ranked.append((-len(matched), -score, node["id"], ("record", row),
                            _record_entry(public_node, matched)))
     if view.documents_allowed and kind_key in (None, DOCUMENT_KIND):
@@ -732,17 +955,25 @@ def search_records(view, arguments):
                 "type": "document", "path": item["path"], "title": str(item.get("title") or ""),
                 "summary": _summary(str(item.get("summary") or "")), "matched": matched}))
     ranked.sort(key=lambda row: row[:4])
+    for row in ranked[:limit]:
+        if row[3][0] == "record" and marking_release.restricts(brain.nodes[row[3][1]], brain.marking_decls):
+            view.node(row[2])  # the records served get their redaction audit line (#588)
     return {"query": query, "total": len(ranked), "matches": [row[4] for row in ranked[:limit]]}
 
 
 def _read_document(view, path):
     brain, gate = view.brain, view.gate
     clean = safe_doc_path(path, brain.doc_roots)
+    if clean and _is_served_full(clean):
+        clean = None
+    if (clean and "collectionAuthority" in (brain.config.get("brain") or {})
+            and clean.split("/", 1)[0] in ("_internal", "apps")):
+        clean = None
     if clean is None:
         raise ToolError("path must be a plain path inside the brain (no absolute paths, '..' or dot-directories) "
                         "with a supported extension (.md .json .txt .py .js .toml .html .css)")
     missing = f"No readable document at {clean}."
-    if not gate.can_read(clean, view.email):
+    if _is_vault_path(clean) or not gate.can_read(clean, view.email):
         raise ToolError(missing)
     if view.scoped and (clean in _SERVER_ONLY or clean in access_gate.FILTERED_ARTIFACTS):
         raise ToolError(f"{clean} is served to you only as a filtered view; read its records with "
@@ -758,12 +989,17 @@ def _read_document(view, path):
             data = json.loads(text)
         except ValueError:
             data = None
+        if isinstance(data, dict) and _fold(data.get("kind")) == "vault":
+            raise ToolError(missing)  # a vault object under any name: ciphertext is never served (#775)
         # Unparseable JSON is still checked, as text, for a reader with path rules.
         if view.scoped and not gate.artifact_safe_for(clean, text if data is None else data, view.email):
             raise ToolError(missing)
         if clean == "client.config.json" and isinstance(data, dict) and "access" in data:
             # Owner lists and restricted paths are server-only, for owners too.
             text = json.dumps({k: v for k, v in data.items() if k != "access"}, indent=2, ensure_ascii=False)
+        if (clean == "client.config.json" and isinstance(data, dict)
+                and "collectionAuthority" in (data.get("brain") or {})):
+            text = json.dumps(gate.filter_config(data, view.email), indent=2, ensure_ascii=False)
     if len(text) > brain.max_doc_chars:
         text = text[:brain.max_doc_chars] + f"\n\n[truncated: {len(text)} characters in total]"
     return text
@@ -798,13 +1034,15 @@ def list_definitions(view, arguments):
 
     brain, terms_out, metrics_out = view.brain, [], []
     definitions = (brain.nodes[row] for row in brain.definition_rows if view.visible(row))
-    for node in sorted(definitions, key=lambda n: (_fold(n.get("title") or n["id"]), n["id"])):
+    for node in sorted((view.redact(n, audit=False) for n in definitions), key=lambda n: (_fold(n.get("title") or n["id"]), n["id"])):
         aliases = _aliases(node)
         if not wanted(node.get("title"), node.get("text"), *aliases):
             continue
         name = "term" if node["kind"] == TERM_KIND else "name"
         entry = {"id": node["id"], name: node.get("title"), "definition": node.get("text"), "aliases": aliases}
         (terms_out if node["kind"] == TERM_KIND else metrics_out).append(entry)
+    for entry in terms_out[:limit] + metrics_out[:limit]:
+        view.node(entry["id"])  # only the definitions returned get a redaction audit line (#588)
     counts = {}
     for node in view.nodes:
         if isinstance(node.get("kind"), str):
@@ -813,8 +1051,7 @@ def list_definitions(view, arguments):
     for kind in brain.kinds:
         if not view.kind_visible(kind) or not wanted(kind["id"], kind.get("title"), kind.get("description")):
             continue
-        node_kinds = kind.get("node") if isinstance(kind.get("node"), list) else [kind.get("node")]
-        node_kinds = [n for n in node_kinds if isinstance(n, str)]
+        node_kinds = kind_map.node_kinds(kind)
         kinds_out.append({"id": kind["id"], "title": kind.get("title"), "description": kind.get("description"),
                           "recordKinds": node_kinds, "records": sum(counts.get(n, 0) for n in node_kinds)})
     return {"terms": terms_out[:limit], "metrics": metrics_out[:limit], "kinds": kinds_out,
@@ -849,7 +1086,7 @@ def resolve_metric(view, arguments):
 def run_metric(view, arguments):
     _arguments(arguments, ("name", "dimensions", "filters", "grain", "limit"))
     name = _string(arguments, "name", required=True).strip()
-    metrics = view.metrics()
+    metrics = view.metrics(raw=True)
     found = [node for node in metrics if node["id"] == name]
     if not found:
         key = _fold(name)
@@ -872,17 +1109,17 @@ def run_metric(view, arguments):
     expected_source = "source:" + record_slug(datasource.get("id", ""))
     if source_ids != [expected_source] or len(entity_ids) != 1:
         raise ToolError("Metric has no unique, readable source and entity binding.")
-    entity = view.node(entity_ids[0])
+    entity = view.node(entity_ids[0], raw=True)
     if not entity or entity.get("kind") != "Entity" or (entity.get("data") or {}).get("name") != data.get("entity"):
         raise ToolError("Metric's source entity is missing or differs from its reviewed definition.")
-    source = view.node(source_ids[0])
+    source = view.node(source_ids[0], raw=True)
     if not source or source.get("kind") != "Source":
         raise ToolError("Metric's bound source is not readable.")
     field_nodes = {}
     for row in view.relationships(entity["id"]):
         if row["direction"] != "out" or row["rel"] != "has_field":
             continue
-        field = view.node(row["id"])
+        field = view.node(row["id"], raw=True)
         field_data = field.get("data") if isinstance(field, dict) else None
         if field and field.get("kind") == "Field" and isinstance(field_data, dict) \
                 and isinstance(field_data.get("name"), str):
@@ -939,18 +1176,95 @@ def propose_change(view, arguments):
         raise ToolError(str(exc)) from exc
 
 
+def _basis_for_clearance(view, basis):
+    """The basis with its record cut to this caller's clearance, like every other read (#588).
+
+    The native record keeps its fields under `content`; the cut runs over the flat record the
+    markings are declared against. A vault record is never returned."""
+    record = basis.get("record")
+    if not isinstance(record, dict):
+        raise ValueError("correction basis has no record")
+    content = record.get("content") if isinstance(record.get("content"), dict) else {}
+    flat = {**content, **{k: record[k] for k in ("id", "kind", "marking") if k in record}}
+    if _is_vault_node(flat):
+        raise ValueError("vault objects have no correction basis")
+    # A native record carries the ontology kind id ("raid-item"); markings are declared against the node
+    # kind ("Risk"). Cut under every node kind the id maps to; a kind the schema does not know is cut to
+    # id and kind only (fail closed).
+    key = kind_map.fold(flat.get("kind"))
+    declared = [k for k in view.brain.kinds if kind_map.fold(k["id"]) == key]
+    names = [name for k in declared for name in kind_map.node_kinds(k)]
+    if not names and not kind_map.schema_kinds(flat.get("kind"), {"kinds": view.brain.kinds}):
+        kept = {}
+    else:
+        cut = flat
+        for name in dict.fromkeys([flat.get("kind"), *names]):
+            cut = view.redact({**cut, "kind": name})
+        kept = {k: v for k, v in cut.items() if k in content}
+        if len(kept) == len(content) and all(kept[k] is content[k] for k in kept):
+            return basis
+    return {**basis, "record": {**record, "content": kept}}
+
+
 def read_correction_basis(view, arguments):
     _arguments(arguments, ("id",))
     identity = _string(arguments, "id", required=True, limit=512)
     if view.correction_basis is None or view.propose_change is None:
         raise ToolError("Reading correction bases is not enabled for this caller.")
     try:
-        return view.correction_basis(identity)
+        basis = view.correction_basis(identity)
+        return _basis_for_clearance(view, basis)
     except (StoreError, OSError, ValueError, TypeError, KeyError) as exc:
         raise ToolError("The complete correction basis is unavailable; refresh the record or host grants.") from exc
 
 
-HANDLERS = {"search_records": search_records, "read_record": read_record,
+def query_objects(view, arguments):
+    _arguments(arguments, ("query",))
+    try:
+        return mcp_objects.query(view, arguments.get("query"))
+    except mcp_objects.ObjectToolError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def task_context(view, arguments):
+    """traceability.task_context (or the impact bundle) read through what this View may read (#599)."""
+    _arguments(arguments, ("story", "limits"))
+    story = _string(arguments, "story", required=True, limit=128).strip()
+    limits = arguments.get("limits")
+    if limits is not None and not isinstance(limits, dict):
+        raise ToolError("limits must be an object of section caps")
+    reader = object_sets.Reader(view.clearance, view.email, view.gate)
+    if story.startswith("spec:"):
+        if limits is not None:
+            raise ToolError("limits apply to an issue's context, not a story's")
+        try:
+            return traceability.story_context(story, reader, schema=None, store=mcp_objects.ViewStore(view))
+        except (ValueError, object_sets.QueryError) as exc:
+            raise ToolError(str(exc)) from exc
+    build = traceability_impact.impact_context if view.brain.traces_impact else traceability.task_context
+    try:
+        # Markings are applied by ViewStore through the View, as for query_objects, so no schema is passed.
+        return build(int(story) if story.isdigit() else story, reader, schema=None,
+                     store=mcp_objects.ViewStore(view), limits=limits or None)
+    except (ValueError, object_sets.QueryError) as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def run_action(view, arguments):
+    _arguments(arguments, ("action", "target", "parameters"))
+    try:
+        return mcp_objects.run_action(view, arguments)
+    except mcp_objects.ObjectToolError as exc:
+        raise ToolError(str(exc)) from exc
+    except (StoreError, OSError, ValueError, KeyError):
+        raise ToolError(mcp_objects.ACTION_FAILED) from None
+
+
+REVISION_META = "mimwell/revision"
+_MINIMUM_KEY = "HTTP_" + revision_stamp.MINIMUM_HEADER.upper().replace("-", "_")
+WRITE_TOOLS = frozenset({"propose_change", "run_action"})
+HANDLERS = {"query_objects": query_objects, "run_action": run_action, "task_context": task_context,
+            "search_records": search_records, "read_record": read_record,
             "list_definitions": list_definitions, "resolve_metric": resolve_metric, "run_metric": run_metric,
             "propose_change": propose_change, "read_correction_basis": read_correction_basis}
 
@@ -959,8 +1273,38 @@ def _result(rid, result):
     return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
-def _error(rid, code, message):
-    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
+def _error(rid, code, message, data=None):
+    error = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": rid, "error": error}
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _denial(view, name):
+    """The capability a withheld tool call needed, as error data, and one audit line (#673).
+
+    The caller learns only the capability name; the reason stays in the audit log. A name
+    the engine does not know has no capability and gets neither. This never decides access:
+    the view's tool list already did.
+    """
+    if not isinstance(name, str) or name.lower() not in capabilities.TOOL_CAPABILITY:
+        return None
+    principal = {"id": view.email or "", "kind": "person"}
+    policy = capabilities.WellPolicy(view.gate, clearance_map=view.brain.clearance_map)
+    decision = capabilities.check(policy, principal, _now(), tool=name)
+    if decision["allowed"]:
+        decision = {**decision, "allowed": False,
+                    "reason": f"{decision['capability']}: tool {name} is not offered to this caller"}
+    entry = capabilities.audit_entry(decision, principal, _now())
+    _log("access-denied", **{k: v for k, v in entry.items() if k != "event"})
+    buffer = audit_buffer.AuditBuffer.from_environment()  # #604: the host feed is stderr; this is a local copy
+    if buffer is not None:
+        buffer.append({**entry, "event": "access-denied"})
+    return {"capability": decision["capability"]}
 
 
 def _instructions(brain, view):
@@ -990,7 +1334,7 @@ def _tool_description(name, view, *, structured_citations=False, protocol_versio
         tool["inputSchema"]["properties"].pop("path", None)
         tool["inputSchema"].pop("oneOf", None)
         tool["inputSchema"]["required"] = ["id"]
-    if name == "propose_change":
+    if name in ("propose_change", "run_action"):
         tool["annotations"] = {"readOnlyHint": False, "destructiveHint": False,
                                "idempotentHint": False, "openWorldHint": False}
     else:
@@ -1018,7 +1362,7 @@ def call_tool(view, params, *, structured_citations=False, protocol_version=None
     name, arguments = params.get("name"), params.get("arguments")
     arguments = {} if arguments is None else arguments
     if not isinstance(name, str) or name not in view.tools():
-        return None, (-32602, f"Unknown tool: {name}")
+        return None, (-32602, f"Unknown tool: {name}", _denial(view, name))
     if not isinstance(arguments, dict):
         return None, (-32602, "arguments must be an object")
     try:
@@ -1124,7 +1468,13 @@ def dispatch(brain, view, message, *, protocol_version=None, structured_citation
                                   link_identity=link_identity, native_citations_v2=selected_native_v2,
                                   native_citation_route=native_citation_route,
                                   native_citation_revalidate=native_citation_revalidate)
-        return _result(rid, result) if error is None else _error(rid, *error)
+        if error is not None:
+            return _error(rid, *error)
+        if isinstance(result, dict) and revision_stamp.valid_revision(view.revision):
+            # The revision this answer was read from, beside the HTTP header, so stdio carries it too (#672).
+            meta = result.get("_meta")
+            result = {**result, "_meta": {**(meta if isinstance(meta, dict) else {}), REVISION_META: view.revision}}
+        return _result(rid, result)
     return _error(rid, -32601, f"Method not found: {method}")
 
 
@@ -1140,10 +1490,13 @@ class MCPApplication:
                  native_record_identity_source="off", native_record_edge_secret=None,
                  operations_root=None, operations_host="_internal/knowledge-operations.json",
                  public_only=False, status_declaration=None, structured_citations=False,
-                 citation_public_origin=None, native_citations_v2=False):
+                 citation_public_origin=None, native_citations_v2=False, action_route=None,
+                 federation_host=None, mirror_subjects=()):
         if not _HEADER_NAME.fullmatch(token_header or ""):
             raise ValueError("BRAIN_MCP_TOKEN_HEADER must be an HTTP header name of letters, digits and dashes")
         self.brain = brain
+        # The host federation configuration, for the status document's readSources only (#605).
+        self.federation_host = federation_host if isinstance(federation_host, dict) else None
         self.verifier = verifier
         self.token_header = token_header
         self._token_key = "HTTP_" + token_header.upper().replace("-", "_")
@@ -1152,10 +1505,19 @@ class MCPApplication:
             raise ValueError("BRAIN_STATIC_IDENTITY_SOURCE must be anonymous, token or edge")
         if static_identity_source == "token" and verifier is None:
             raise ValueError("BRAIN_STATIC_IDENTITY_SOURCE=token requires brain token verification")
-        if static_identity_source == "edge" and (verifier is not None or not edge_identity_secret):
-            raise ValueError("edge identity requires no token verifier and BRAIN_STATIC_EDGE_SECRET")
+        # Static files and /mcp resolve identity separately: a host may front the
+        # portal with an authenticating proxy for browsers and still require a
+        # verified token on /mcp, so a verifier does not rule edge mode out.
+        if static_identity_source == "edge" and not edge_identity_secret:
+            raise ValueError("edge identity requires BRAIN_STATIC_EDGE_SECRET")
         self.static_identity_source = static_identity_source
         self.edge_identity_secret = edge_identity_secret or ""
+        if isinstance(mirror_subjects, str) or any(
+                not isinstance(subject, str) or not _MIRROR_SUBJECT.fullmatch(subject) for subject in mirror_subjects):
+            raise ValueError("BRAIN_STATIC_MIRROR_SUBJECTS takes comma-separated app:<guid> subjects")
+        self.mirror_subjects = frozenset(mirror_subjects)
+        if self.mirror_subjects and verifier is None:
+            raise ValueError("BRAIN_STATIC_MIRROR_SUBJECTS requires brain token verification")
         if native_record_identity_source not in ("off", "token", "edge"):
             raise ValueError("BRAIN_NATIVE_RECORD_IDENTITY_SOURCE must be off, token or edge")
         if native_record_identity_source == "token" and verifier is None:
@@ -1167,6 +1529,15 @@ class MCPApplication:
         self.native_record_identity_source = native_record_identity_source
         self.native_record_edge_secret = native_record_edge_secret or ""
         self.proposals_enabled = proposals_enabled is True
+        self.action_route = action_route
+        # The ontology run_action executes under, read once at startup (None: no actions are offered).
+        self._action_ontology, self._action_host_cache = None, None
+        if action_route is not None:
+            try:
+                ontology = decode(_read_raw(brain.root, "brain-schema.json"))
+            except (OSError, ValueError):
+                ontology = None
+            self._action_ontology = ontology if isinstance(ontology, dict) else None
         self.operations_root = Path(operations_root).absolute() if operations_root else brain.root
         self.operations_host = operations_host
         self.native_reader_file = "_internal/mcp-identities.json"
@@ -1240,6 +1611,45 @@ class MCPApplication:
 
         submit.correction_basis = self._correction_basis_for(actor, authorize)
         return submit
+
+    def _action_for(self, email, environ):
+        """run_action for this caller: only where proposals are enabled, a route is configured, the
+        caller maps to a native principal with proposal grants and holds roles in that route."""
+        route = self.action_route
+        if route is None or not self.proposals_enabled or not email or self._action_ontology is None:
+            return None
+        host = self._action_host()
+        if host is None:
+            return None
+        actor = self._native_identity(email)
+        if actor is None or route.caller(actor, "public") is None or not any(
+                {"record.get", "proposal.propose"} <= set(entry["grants"].get(actor, []))
+                for entry in host["authorities"].values()):
+            return None
+
+        def authorize():
+            current, refusal, _caller = self._identity(environ)
+            return self._native_identity(current) if refusal is None else None
+
+        def may_commit():
+            # The host's own grant, read from the cached host on every run; the roles file never widens it.
+            current = self._action_host()
+            return current is not None and any(
+                "proposal.commit" in entry["grants"].get(actor, []) for entry in current["authorities"].values())
+
+        return mcp_objects.make_runner(route, self._action_ontology, actor, authorize, may_commit)
+
+    def _action_host(self):
+        """The operations host, parsed again only when its file changes (not on every request)."""
+        try:
+            info = private_path(self.operations_root, self.operations_host).stat()
+            signature = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+            if self._action_host_cache is None or self._action_host_cache[0] != signature:
+                self._action_host_cache = (signature, load_host(self.operations_root, self.operations_host))
+        except (StoreError, OSError, ValueError):
+            self._action_host_cache = None
+            return None
+        return self._action_host_cache[1]
 
     def _proposal_for_uid(self, uid):
         if not self.proposals_enabled or uid is None:
@@ -1596,6 +2006,7 @@ class MCPApplication:
         # optional email claim or a matching legacy email mapping.
         proposal = None if typed_subject is not None else self._proposal_for(email, environ)
         return View(self.brain, email, propose_change=proposal,
+                    run_action=None if typed_subject is not None else self._action_for(email, environ),
                     correction_basis=getattr(proposal, 'correction_basis', None),
                     native_actor=actor, native_ids=native_ids, native_relations=native_relations,
                     native_nodes=native_nodes,
@@ -1840,7 +2251,7 @@ class MCPApplication:
 
     def _static_asset(self, path):
         """Read a published file without following symlinks or escaping BRAIN_ROOT."""
-        if not path or any(part.startswith(".") for part in path.split("/")):
+        if not path or any(part.startswith(".") for part in path.split("/")) or _is_served_full(path):
             raise FileNotFoundError(path)
         return _read_raw(self.brain.root, path, max_bytes=MAX_STATIC_BYTES)
 
@@ -1848,6 +2259,9 @@ class MCPApplication:
         gate = self.brain.gate
         try:
             data = decode(raw)
+            if self.brain.marking_decls and path in MARKED_RECORD_ARTIFACTS:
+                # The served file is already cut to public; a caller with clearance gets the full copy, cut to theirs.
+                data = self.brain.served_full(path, raw) or data
         except (ValueError, UnicodeError, RecursionError):
             # A filtered or generic JSON artifact that cannot be parsed cannot
             # be checked for path references. Fail closed for scoped readers.
@@ -1857,6 +2271,15 @@ class MCPApplication:
 
         if path == "client.config.json":
             return json.dumps(gate.filter_config(data, email), ensure_ascii=False).encode("utf-8")
+        if path == "app/brain.json" and "collectionAuthority" in (self.brain.config.get("brain") or {}):
+            from collection_authority import refuse_legacy_records
+            refuse_legacy_records(self.brain.config, data.get("nodes", []) if isinstance(data, dict) else [])
+        if self.brain.marked and path in MARKED_RECORD_ARTIFACTS and isinstance(data, dict) \
+                and isinstance(data.get("nodes"), list):
+            # The compile step does not redact (#588), so redact the served copy.
+            view = View(self.brain, email)
+            data = {**data, "nodes": [view.redact(n) if isinstance(n, dict) else n for n in data["nodes"]]}
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
         if not gate.paths_enabled or gate.is_owner(email):
             return raw
         if path in access_gate.FILTERED_ARTIFACTS:
@@ -1931,6 +2354,11 @@ class MCPApplication:
         if self.brain.native_authority is not None:
             return self._respond(start_response, 404, b"Not found\n", "text/plain; charset=utf-8",
                                  head=method == "HEAD")
+        if ("collectionAuthority" in (self.brain.config.get("brain") or {})
+                and (access_gate.normalize_path(environ.get("PATH_INFO", "")) or "").split("/", 1)[0]
+                in ("_internal", "apps")):
+            return self._respond(start_response, 404, b"Not found\n", "text/plain; charset=utf-8",
+                                 head=method == "HEAD")
         email, refusal, caller = self._static_identity(environ)
         if refusal is not None:
             status, body, extra = refusal
@@ -1944,7 +2372,7 @@ class MCPApplication:
         raw_path = environ.get("PATH_INFO", "")
         path = access_gate.normalize_path(raw_path)
         gate = self.brain.gate
-        if path != "client.config.json" and not gate.can_read(path, email):
+        if _is_vault_path(path) or (path != "client.config.json" and not gate.can_read(path, email)):
             return self._respond(start_response, 404, b"Not found\n", "text/plain; charset=utf-8")
         trailing_slash = raw_path.endswith("/")
         if not path:
@@ -1955,7 +2383,7 @@ class MCPApplication:
             candidates = [path, path + ".html", path + "/index.html"]
         clean, content = None, None
         for candidate in candidates:
-            if candidate != "client.config.json" and not gate.can_read(candidate, email):
+            if _is_vault_path(candidate) or (candidate != "client.config.json" and not gate.can_read(candidate, email)):
                 continue
             try:
                 content = self._static_asset(candidate)
@@ -1971,6 +2399,8 @@ class MCPApplication:
             return self._respond(start_response, 404, b"Not found\n", "text/plain; charset=utf-8")
         if clean.lower().endswith(".json"):
             try:
+                if _is_vault_json(content):
+                    raise ValueError("vault object")
                 content = self._static_json(clean, content, email)
             except (OSError, ValueError):
                 return self._respond(start_response, 404, b"Not found\n", "text/plain; charset=utf-8")
@@ -1978,6 +2408,51 @@ class MCPApplication:
         extra = [("Vary", "X-Auth-Request-Email, X-Portal-Auth-Assertion, " + self.token_header)]
         return self._respond(start_response, 200, content, content_type, extra,
                              head=method == "HEAD")
+
+    def _mirror_refusal(self):
+        """Why this brain cannot be mirrored whole, or None (#970)."""
+        brain = self.brain
+        if brain.native_authority is not None:
+            return "native authority"
+        if "collectionAuthority" in (brain.config.get("brain") or {}):
+            return "collection authority"
+        if brain.gate.lockdown:
+            return "access lockdown"
+        if brain.marked:
+            return "markings"
+        return None
+
+    def _mirror(self, environ, start_response):
+        """A published file, whole, for a mirror app the host listed (#970)."""
+        method = environ.get("REQUEST_METHOD", "GET")
+        head = method == "HEAD"
+        name = (environ.get("PATH_INFO") or "")[len(MIRROR_PREFIX):]
+        if not self.mirror_subjects or name not in MIRROR_FILES:
+            return self._respond(start_response, 404, b"Not found\n", "text/plain; charset=utf-8", head=head)
+        if method not in ("GET", "HEAD"):
+            return self._respond(start_response, 405, b"Method not allowed\n", "text/plain; charset=utf-8",
+                                 [("Allow", "GET, HEAD")])
+        # The verified token only: no edge assertion or identity header is read here.
+        _email, refusal, caller = self._identity(environ)
+        if refusal is not None:
+            status, body, extra = refusal
+            payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
+            return self._respond(start_response, status, payload, "application/json", extra, head=head)
+        if caller is None or caller.subject not in self.mirror_subjects:
+            return self._respond(start_response, 404, b"Not found\n", "text/plain; charset=utf-8", head=head)
+        why = self._mirror_refusal()
+        if why is not None:
+            _log("mirror-refused", reason=why)
+            return self._respond(start_response, 404, b"Not found\n", "text/plain; charset=utf-8", head=head)
+        try:
+            content = self._static_asset(name)
+            if _is_vault_json(content):
+                raise ValueError("vault object")
+        except (OSError, ValueError):
+            return self._respond(start_response, 404, b"Not found\n", "text/plain; charset=utf-8", head=head)
+        _log("mirror-read", path=name, subject=caller.subject)
+        return self._respond(start_response, 200, content, "application/json",
+                             [("Vary", self.token_header)], head=head)
 
     @staticmethod
     def _respond(start_response, status, body, content_type, extra=(), *, head=False):
@@ -2066,6 +2541,13 @@ class MCPApplication:
         scope = self.brain.gate.verified_identity(caller) if caller is not None else nullcontext()
         with scope:
             view = self._view(email, environ, caller=caller)
+            environ[revision_stamp.REVISION_ENVIRON] = view.revision
+            asked = message.get("params")
+            if (environ.get(_MINIMUM_KEY) is not None and method == "tools/call"
+                    and isinstance(asked, dict) and asked.get("name") in WRITE_TOOLS):
+                # The minimum is checked after the answer, so it could not stop a write that already ran.
+                environ.pop(revision_stamp.REVISION_ENVIRON, None)
+                return 400, _error(rid, -32602, "A minimum revision applies to reads only"), []
             requested_protocol = environ.get("HTTP_MCP_PROTOCOL_VERSION")
             if method == "initialize" and requested_protocol not in PROTOCOL_VERSIONS:
                 requested_protocol = message.get("params", {}).get("protocolVersion") \
@@ -2097,7 +2579,9 @@ class MCPApplication:
                 native_citations_v2=self.native_citations_v2, native_citation_route=native_route,
                 native_citation_revalidate=native_current,
             )
-        if view.native_adopted and (not callable(view.native_authorize) or not view.native_authorize()):
+        if view.native_adopted and not view.state_changed and (
+                not callable(view.native_authorize) or not view.native_authorize()):
+            environ.pop(revision_stamp.REVISION_ENVIRON, None)
             return 200, _error(rid, -32001, "Native view changed or authorization was revoked; retry"), []
         return 200, response, []
 
@@ -2112,7 +2596,15 @@ class MCPApplication:
             remaining -= len(chunk)
         return b"".join(chunks)
 
+    @cached_property
+    def _stamped(self):
+        # Every /mcp answer carries the revision its view read; static and status routes report none.
+        return revision_stamp.RevisionStamped(self._answer, lambda environ: None)
+
     def __call__(self, environ, start_response):
+        return self._stamped(environ, start_response)
+
+    def _answer(self, environ, start_response):
         if environ.get("PATH_INFO") == CITATION_PATH:
             try:
                 return self._citation(environ, start_response)
@@ -2145,9 +2637,19 @@ class MCPApplication:
             else:
                 body = public_status.document(self.brain.version, self.status_declaration, records=records,
                                               structured_citations=self.structured_citations)
+            schema = self.brain._json("brain-schema.json")
+            declared = [k.get("id") for k in schema.get("kinds", []) if isinstance(k, dict)] if isinstance(schema, dict) else []
+            body["relationships"] = status_relationships.relationships(self.brain.config, declared,
+                                                                   host=self.federation_host)
             payload = json.dumps(body, separators=(",", ":")).encode("utf-8")
             return self._respond(start_response, 200, payload, "application/json", head=method == "HEAD")
         if environ.get("PATH_INFO") != "/mcp":
+            if (environ.get("PATH_INFO") or "").startswith(MIRROR_PREFIX):
+                try:
+                    return self._mirror(environ, start_response)
+                except Exception as exc:
+                    _log("mirror-error", type=type(exc).__name__)
+                    return self._respond(start_response, 500, b"Internal error\n", "text/plain; charset=utf-8")
             if (environ.get("PATH_INFO") or "").startswith("/mcp/"):
                 return self._respond(start_response, 404, b"Not found\n", "text/plain; charset=utf-8")
             try:
@@ -2170,12 +2672,36 @@ class MCPApplication:
         return [payload]
 
 
+FEDERATION_HOST = "_internal/federation-host.json"
+
+
+def _federation_host(operations_root, configured):
+    """The host federation configuration the status document reads its readSources from (#605).
+
+    BRAIN_FEDERATION_HOST names the service wrapper (default _internal/federation-host.json), as
+    federation_service reads it, but resolved against the operations root rather than BRAIN_ROOT.
+    The wrapper's `federation` pin names the inner host file that holds the sources; that inner
+    file is what is returned. Missing, unreadable, unpinned or malformed means no registered
+    read sources; only participant and authority are ever reported from it.
+    """
+    try:
+        wrapper = decode(_read_raw(operations_root, configured or FEDERATION_HOST))
+        loaded = read_pinned(operations_root, wrapper["federation"])
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, KeyError, ContextError):
+        _log("federation-host-unavailable")
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
 def create_application():
     """One brain per process, configured only by the environment."""
     root = os.environ.get("BRAIN_ROOT")
     if not root:
         raise ValueError("BRAIN_ROOT must name the published brain (the portal's _site/)")
-    brain = Brain(root)
+    operations_root = Path(os.environ.get("BRAIN_OPERATIONS_ROOT", root)).absolute()
+    brain = Brain(root, private_root=operations_root)
     settings = {key: os.environ.get(key, "").strip()
                 for key in ("BRAIN_MCP_JWKS_URL", "BRAIN_MCP_ISSUER", "BRAIN_MCP_AUDIENCE")}
     typed_setting = os.environ.get("BRAIN_MCP_TYPED_PRINCIPALS", "").strip().lower()
@@ -2227,7 +2753,9 @@ def create_application():
         # data without borrowing compiled provenance. Native v2 is separate.
         if brain.native_authority is not None:
             raise ValueError("Structured citation v1 requires a compiled-source authority")
-    operations_root = Path(os.environ.get("BRAIN_OPERATIONS_ROOT", root)).absolute()
+    action_route = mcp_action_wiring.route_from_environment(brain.config, brain.native_authority, proposals_enabled,
+                                                            operations_root, os.environ)
+    federation_host = _federation_host(operations_root, os.environ.get("BRAIN_FEDERATION_HOST"))
     declaration = public_status.load(operations_root, os.environ.get("BRAIN_PUBLIC_STATUS", "").strip())
     application = MCPApplication(brain, verifier=verifier, token_header=header, allowed_origins=origins,
                                  static_identity_source=static_source,
@@ -2241,12 +2769,17 @@ def create_application():
                                  public_only=public_only, status_declaration=declaration,
                                  structured_citations=structured_citations,
                                  citation_public_origin=citation_origin,
-                                 native_citations_v2=native_citations_v2)
+                                 native_citations_v2=native_citations_v2, action_route=action_route,
+                                 federation_host=federation_host,
+                                 mirror_subjects=[part.strip() for part in
+                                                  os.environ.get("BRAIN_STATIC_MIRROR_SUBJECTS", "").split(",")
+                                                  if part.strip()])
     if brain.gate.lockdown:
         _log("mcp-access-lockdown", problems=len(brain.gate.problems))
     _log("mcp-ready", brain=brain.name, records=len(brain.nodes), documents=len(brain.documents),
          unreadable=brain.unreadable, tokens="verified" if verifier else "not verified here (edge-gated)",
-         access="lockdown" if brain.gate.lockdown else "configured" if brain.gate.present else "open")
+         access="lockdown" if brain.gate.lockdown else "configured" if brain.gate.present else "open",
+         mirrors=len(application.mirror_subjects))
     return application
 
 

@@ -1,0 +1,128 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "authority",
+    "operation",
+    "arguments"
+  ],
+  "properties": {
+    "format": {
+      "const": "knowledge-operation-request/v18"
+    },
+    "authority": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "operation": {
+      "enum": [
+        "ontology.source.prepare",
+        "ontology.source.publish",
+        "ontology.source.inspect"
+      ]
+    },
+    "arguments": {
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/knowledge-operation-request/v18",
+  "title": "Prepare a typed source draft or publish its exact candidate to a new feature branch",
+  "oneOf": [
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.source.prepare"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "base",
+            "layer",
+            "intentWire",
+            "nextRevision"
+          ],
+          "properties": {
+            "base": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 211
+            },
+            "layer": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+            },
+            "intentWire": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 131072
+            },
+            "nextRevision": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.source.publish"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "draft",
+            "expectedDraftSha256",
+            "branch"
+          ],
+          "properties": {
+            "draft": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "expectedDraftSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "branch": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 211
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.source.inspect"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "base"
+          ],
+          "properties": {
+            "base": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1,
+              "maxLength": 211
+            }
+          }
+        }
+      }
+    }
+  ]
+}

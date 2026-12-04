@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "conflict:schema/interface-history-upgrade-plan/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "interface-history-upgrade-plan/v1"
+    },
+    "sourceProtocol": {
+      "const": "1.0"
+    },
+    "targetProtocol": {
+      "const": "1.2"
+    },
+    "frozenBaseCommit": {
+      "type": "string",
+      "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+    },
+    "frozenFiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recipes/catalog.json": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "recipes/discovery.json": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "recipes/interfaces.json": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "recipes/catalog.json",
+        "recipes/discovery.json",
+        "recipes/interfaces.json"
+      ]
+    },
+    "inputFiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recipes/catalog.json": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "recipes/discovery.json": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "recipes/interfaces.json": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "recipes/catalog.json",
+        "recipes/discovery.json",
+        "recipes/interfaces.json"
+      ]
+    },
+    "outputFiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recipes/catalog.json": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "recipes/discovery.json": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "recipes/interfaces.json": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "recipes/catalog.json",
+        "recipes/discovery.json",
+        "recipes/interfaces.json"
+      ]
+    },
+    "originalBindings": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 192,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "review": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "version": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "rawSha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "id",
+              "version",
+              "sha256",
+              "rawSha256"
+            ]
+          },
+          "discovery": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "version": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "rawSha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "id",
+              "version",
+              "sha256",
+              "rawSha256"
+            ]
+          }
+        },
+        "required": [
+          "review",
+          "discovery"
+        ]
+      }
+    },
+    "eligibleHistoricalDiscovery": {
+      "type": "array",
+      "maxItems": 192,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "rawSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "successorVersion": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+          },
+          "successorSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "sha256",
+          "rawSha256",
+          "successorVersion",
+          "successorSha256"
+        ]
+      }
+    },
+    "planSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  },
+  "required": [
+    "format",
+    "sourceProtocol",
+    "targetProtocol",
+    "frozenBaseCommit",
+    "frozenFiles",
+    "inputFiles",
+    "outputFiles",
+    "originalBindings",
+    "eligibleHistoricalDiscovery",
+    "planSha256"
+  ]
+}

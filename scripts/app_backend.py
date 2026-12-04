@@ -123,6 +123,22 @@ class AppBackend:
                                    as_of=self.as_of, recipe=self.recipe)
         return snapshot.basis() if request == {} else snapshot.compile(request)
 
+    def metric(self, request, *, projection_root, sources, current, read_current=None):
+        """Only a trusted App host supplies the currentness guard and data bindings."""
+        from app_metrics import execute
+        self._metric_release_guard = None
+        result, release = execute(self, request, projection_root=projection_root, sources=sources,
+                                  current=current, read_current=read_current)
+        self._metric_release_guard = release
+        return result
+
+    def metric_result_current(self):
+        """Trusted host release boundary; never an operation or a serialized capability."""
+        release = getattr(self, '_metric_release_guard', None)
+        if not callable(release):
+            raise AppDenied('No current App Metric result')
+        release()
+
     def _check_record(self, record, *, relations=True):
         if record is None:
             return

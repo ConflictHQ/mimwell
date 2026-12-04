@@ -192,7 +192,7 @@
    "node": "Organization",
    "artifact": "app/organizations.json",
    "page": "stakeholders",
-   "description": "A register entry for an organization (client, partner, vendor, the owner itself): the scope-level entity table that lets two brains name the same company without merging their data. People affiliate to it; equivalences across brains resolve to it. Authored and reviewed, never extracted."
+   "description": "A register entry for an organization (client, partner, vendor, the owner itself): the scope-level entity table that lets two knowledge wells name the same company without merging their data. People affiliate to it; equivalences across wells resolve to it. Authored and reviewed, never extracted."
   },
   {
    "id": "person",
@@ -203,7 +203,7 @@
    "source": "fill-in",
    "node": "Person",
    "artifact": "app/people.json",
-   "description": "A register entry for a person, bound to one principal (OIDC issuer + subject) that every host trusts: the scope-level entity table that lets two brains name the same person without merging their data. Access emails and consumer credentials resolve to the principal at the host boundary; equivalences across brains resolve to the node. Authored and reviewed, never extracted."
+   "description": "A register entry for a person, bound to one principal (OIDC issuer + subject) that every host trusts: the scope-level entity table that lets two knowledge wells name the same person without merging their data. Access emails and consumer credentials resolve to the principal at the host boundary; equivalences across wells resolve to the node. Authored and reviewed, never extracted."
   }
  ],
  "edges": [
@@ -359,7 +359,7 @@
    ]
   }
  },
- "revision": "1.0.1",
+ "revision": "1.0.2",
  "registry": {
   "version": "1.0",
   "ontologyVersion": "1.0.0"
@@ -544,7 +544,7 @@
    "organizations",
    "people",
    "equivalences",
-   "memory"
+   "memory", "parent_links"
   ]
  }
 }

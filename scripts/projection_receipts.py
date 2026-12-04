@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import json_numbers as numeric_json
 import os
 from pathlib import Path
 import re
@@ -85,5 +86,5 @@ def load(root, binding):
             raise ProjectionError(f"{consumer}: receipt binding differs from the adopted contract binding")
         if receipt_for(raw) != receipt:
             raise ProjectionError(f"{consumer}: receipt does not describe its projection")
-        result.append((consumer, json.loads(raw), receipt))
+        result.append((consumer, numeric_json.loads(raw), receipt))
     return result

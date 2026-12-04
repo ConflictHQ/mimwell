@@ -27,6 +27,96 @@ function mutation(op) {
   return ({retracted: "retract", superseded: "supersede", deleted: "delete", retained: "retain"})[status] || "correct";
 }
 
+// A protected ontology layer is changed only through a reviewed ontology proposal, never by a
+// record operation; name every way an operation can point at a layer path (#569).
+function protectedLayer(policy, op) {
+  const named = [op?.path, op?.resource, op?.type, typeof op?.type === "string" ? `profiles/${op.type}.json` : null];
+  for (const id of named) {
+    const rule = typeof id === "string" ? policy.layerRefusal(id) : null;
+    if (rule) return {rule, resource: id};
+  }
+  return null;
+}
+
+// Typed property values (#588): the same rules and the same stable error as
+// scripts/property_values.py (tests/test_worker_property_values.py runs both over one matrix).
+// The error names the record and the property and never echoes the value, which may be marked.
+const PROPERTY_TYPES = ["string", "number", "boolean", "date", "enum", "reference", "money"];
+const PROPERTY_CODE = "property-value-invalid";
+const isNumber = (v) => typeof v === "number" && Number.isFinite(v);
+function isIsoDate(v) {
+  if (typeof v !== "string") return false;
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  const valid = (y, m, d) => { const t = new Date(Date.UTC(y, m - 1, d)); return y >= 1 && t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d; };
+  if (v.length === 10) return !!day && valid(+day[1], +day[2], +day[3]);
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})?$/.exec(v);
+  return !!m && valid(+m[1], +m[2], +m[3]) && +m[4] < 24 && +m[5] < 60 && (m[6] === undefined || +m[6] < 60);
+}
+function propertyReason(prop, value) {
+  if (Array.isArray(value)) {
+    for (const item of value) { const r = propertyReason(prop, item); if (r) return r; }
+    return null;
+  }
+  if (!PROPERTY_TYPES.includes(prop.type)) return "the declared type is unknown";
+  let ok;
+  if (prop.type === "string") ok = typeof value === "string";
+  else if (prop.type === "number") ok = isNumber(value);
+  else if (prop.type === "boolean") ok = typeof value === "boolean";
+  else if (prop.type === "date") ok = isIsoDate(value);
+  else if (prop.type === "enum") {
+    if (!(Array.isArray(prop.values) && prop.values.length)) return "the declared enum has no values";
+    ok = typeof value === "string" && prop.values.includes(value);
+  } else if (prop.type === "reference") ok = typeof value === "string" && value !== "";
+  else {
+    const keys = value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value).sort() : [];
+    ok = isNumber(value) || (keys.length === 2 && keys[0] === "amount" && keys[1] === "currency"
+      && isNumber(value.amount) && typeof value.currency === "string" && /^[A-Z]{3}$/.test(value.currency));
+  }
+  return ok ? null : `expected ${prop.type}`;
+}
+export function propertyValueErrors(kind, values, record = "?") {
+  if (!kind || typeof kind !== "object" || Array.isArray(kind) || !("properties" in kind)) return [];
+  if (!Array.isArray(kind.properties)) return [`${PROPERTY_CODE}: ${record} (kind): properties declaration is not a list`];
+  if (!values || typeof values !== "object" || Array.isArray(values)) return [`${PROPERTY_CODE}: ${record} (record): values are not an object`];
+  const errors = [];
+  for (const prop of kind.properties) {
+    if (!prop || typeof prop !== "object" || typeof prop.name !== "string") {
+      errors.push(`${PROPERTY_CODE}: ${record} (kind): a property declaration is malformed`);
+      continue;
+    }
+    if (values[prop.name] == null) continue;
+    const reason = propertyReason(prop, values[prop.name]);
+    if (reason) errors.push(`${PROPERTY_CODE}: ${record} ${prop.name}: ${reason}`);
+  }
+  return errors;
+}
+
+// The declared properties of an editable kind, from brain-schema.json. No schema (404) declares
+// nothing; one that cannot be read refuses the write rather than skipping the check.
+async function kindDeclaration(env, kindId) {
+  const response = await env.ASSETS.fetch(new Request("https://policy.invalid/brain-schema.json"));
+  if (response.status === 404) return null;
+  if (!response.ok) throw new PolicyError("ontology unavailable: typed property values cannot be checked");
+  let schema;
+  try { schema = await response.json(); } catch { throw new PolicyError("ontology unavailable: typed property values cannot be checked"); }
+  if (!Array.isArray(schema?.kinds)) throw new PolicyError("ontology unavailable: typed property values cannot be checked");
+  return schema.kinds.find((k) => k && k.id === kindId) || null;
+}
+
+// Every record this write adds or changes must carry values its kind's declarations allow.
+async function checkPropertyValues(env, spec, before, after) {
+  const kind = await kindDeclaration(env, spec.kind);
+  if (!kind) return;
+  const prior = Array.isArray(before[spec.collection]) ? before[spec.collection] : [];
+  const errors = [];
+  (after[spec.collection] || []).forEach((rec, i) => {
+    if (i < prior.length && canonical(rec) === canonical(prior[i])) return;
+    const label = rec && typeof rec.id === "string" && rec.id ? rec.id : `${spec.collection}[${i}]`;
+    errors.push(...propertyValueErrors(kind, rec, label));
+  });
+  if (errors.length) throw new PolicyError(errors.join("; "));
+}
+
 // Validate a changed source artifact against its schema. Shared by the governed
 // and the direct portal writers, so every input surface commits the same bytes.
 export async function checkArtifact(env, spec, before, after) {
@@ -54,6 +144,7 @@ export async function checkArtifact(env, spec, before, after) {
     });
   }
   validate(schema, after);
+  await checkPropertyValues(env, spec, before, after);
 }
 
 async function applyValidated(env, spec, source, op, intent, at, deps) {
@@ -88,7 +179,9 @@ export async function governedEdit(request, env, body, settings, deps) {
       fields(body, ["action", "ops", "instruction", "messages", "id", "reason", "evidence"]);
       const ops = Array.isArray(body.ops) ? body.ops : deps.agentDraft ? await deps.agentDraft(body) : [];
       if (ops.length !== 1) return deps.json({error: "one typed record operation is required per governed proposal"}, 422);
-      const op = JSON.parse(JSON.stringify(ops[0])), spec = deps.artifacts[op.type];
+      const op = JSON.parse(JSON.stringify(ops[0])), layer = protectedLayer(policy, op);
+      if (layer) return deps.json({error: layer.rule, rule: layer.rule, resource: layer.resource}, 403);
+      const spec = deps.artifacts[op.type];
       if (!spec || !["add_record", "update_record", "set_status"].includes(op.op)) return deps.json({error: "unknown typed operation"}, 422);
       const resource = policy.resources.get(spec.path);
       if (!resource || resource.kind !== spec.kind) return deps.json({error: "artifact does not match its governed ontology kind"}, 403);
@@ -115,6 +208,8 @@ export async function governedEdit(request, env, body, settings, deps) {
     const payload = await verify(body.proposalToken, env.KNOWLEDGE_POLICY_SECRET);
     if (payload.version !== "1.0" || payload.audience !== audience || payload.expiresAt <= Date.now() || canonical(payload.policy) !== canonical(policy.binding))
       return deps.json({error: "proposal expired or policy, ontology or target changed; propose again"}, 409);
+    const layer = protectedLayer(policy, {path: payload.path});
+    if (layer) return deps.json({error: layer.rule, rule: layer.rule, resource: layer.resource}, 403);
     const readable = decisionFor(payload.request, "read", null);
     if (!readable.allowed || !deps.canRead(payload.path, actor)) return deps.json({error: "source read denied", decision: readable}, 403);
     const source = await deps.get(env, repo, payload.path, branch);

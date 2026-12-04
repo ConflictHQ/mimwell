@@ -74,7 +74,7 @@
   }
   function navigation(exp, cfg) {
     var pages = global.KBNav.visiblePages(cfg.pages || [], cfg.features).filter(function (p) { return p && safeUrl(p.url); });
-    var nav = document.createElement('nav'); nav.id = 'kb-experience-nav'; nav.setAttribute('aria-label', 'Brain views');
+    var nav = document.createElement('nav'); nav.id = 'kb-experience-nav'; nav.setAttribute('aria-label', 'Knowledge well views');
     var button = document.createElement('button'); button.type = 'button'; button.id = 'kb-experience-toggle';
     button.textContent = 'Views'; button.setAttribute('aria-controls', nav.id); button.setAttribute('aria-expanded', 'false');
     var host = document.querySelector('.topbar') || document.body;

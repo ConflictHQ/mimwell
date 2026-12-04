@@ -22,7 +22,7 @@ def unique_rows(rows):
 
 
 def edge_claims(record, *, force=False):
-    """Accept native extraction rows as well as conflict-kg props observations."""
+    """Accept native extraction rows as well as KG props observations."""
     result = copy.deepcopy(record)
     props = result.setdefault('props', {})
     if not isinstance(props, dict):

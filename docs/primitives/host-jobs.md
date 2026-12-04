@@ -34,7 +34,7 @@ and the resource/network limits appropriate for the configured provider.
 Credentials are not inherited wholesale. Select each required variable with
 `--pass-env NAME`; for example, a configured provider may require
 `--pass-env OPENAI_API_KEY`. The host resolves its own secret references and never
-passes secret values on the command line. Git, Python, loader, HOME and brain
+passes secret values on the command line. Git, Python, loader, HOME and knowledge well
 control environment overrides are refused. Repository authentication is not
 needed by this local job because it performs no remote fetch or commit-back.
 

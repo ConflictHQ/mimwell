@@ -9,7 +9,7 @@ import math
 
 from context_bundle import ContextError, encode
 from context_access import record_paths
-from vector_role import f32, index_digest, namespace
+from vector_role import LocalVectors, f32, index_digest, namespace
 
 FORMAT = 'semantic-chunks/v1'
 CHUNKER = 'token-offset-window/v1'
@@ -21,6 +21,12 @@ OVERLAP = 32
 
 def digest(value):
     return hashlib.sha256(encode(value)).hexdigest()
+
+
+def copy_chunk(chunk):
+    """Detach the mutable containers of a validated source-chunk record."""
+    return {**chunk, 'source': {'paths': list(chunk['source']['paths'])},
+            'locator': dict(chunk['locator'])}
 
 
 def material_basis(nodes, basis, principal):
@@ -88,10 +94,31 @@ class ChunkProjection:
     reuse unchanged chunks; deletion replaces the audience's complete index.
     """
 
-    def __init__(self, store, provider, *, realm):
+    def __init__(self, store, provider, *, realm, chunker=CHUNKER):
         if not isinstance(realm, str) or not realm:
             raise ContextError('Semantic projection requires an explicit realm')
-        self.store, self.provider, self.realm = store, provider, realm
+        if chunker not in (CHUNKER, 'source-sentence-windows/v1'):
+            raise ContextError('Semantic chunker is unavailable')
+        self.store, self.provider, self.realm, self.chunker = store, provider, realm, chunker
+
+    def _chunker_binding(self):
+        if self.chunker == CHUNKER:
+            return {'id': CHUNKER, 'tokens': MAX_TOKENS, 'overlap': OVERLAP}
+        from semantic_windows import BINDING
+        return deepcopy(BINDING)
+
+    def _chunks(self, nodes):
+        if self.chunker == CHUNKER:
+            return chunks(nodes, self.provider)
+        from semantic_windows import chunks as sentence_chunks
+        source = deepcopy(nodes)
+        key = digest({'nodes': source, 'provider': self.provider.binding, 'chunker': self._chunker_binding()})
+        cached = getattr(self, '_window_cache', None)
+        if cached is not None and cached[0] == key:
+            return [copy_chunk(chunk) for chunk in cached[1]]
+        result = sentence_chunks(source, self.provider)
+        self._window_cache = (key, [copy_chunk(chunk) for chunk in result])
+        return result
 
     def _name(self, principal):
         return namespace(self.realm, principal)
@@ -101,11 +128,18 @@ class ChunkProjection:
                 and manifest.get('namespace') == self._name(principal)
                 and manifest.get('realm') == self.realm
                 and manifest.get('provider') == self.provider.binding
-                and manifest.get('chunker') == {'id': CHUNKER, 'tokens': MAX_TOKENS, 'overlap': OVERLAP})
+                and manifest.get('chunker') == self._chunker_binding())
 
     def _stored(self, manifest):
-        index = self.store.read(manifest['namespace'])
-        if (index is None or index_digest(index) != manifest['indexSha256']
+        use_snapshot = self.chunker != CHUNKER and type(self.store) is LocalVectors
+        if use_snapshot:
+            cached = self.store.read_snapshot(manifest['namespace'])
+            index = cached.index if cached is not None else None
+            actual_digest = cached.index_sha256 if cached is not None else None
+        else:
+            index = self.store.read(manifest['namespace'])
+            actual_digest = index_digest(index) if index is not None else None
+        if (index is None or actual_digest != manifest['indexSha256']
                 or index['embedder'] != {'id': digest(self.provider.binding), 'dim': self.provider.dim}
                 or len(set(index['node_ids'])) != len(index['node_ids'])
                 or set(index['node_ids']) != {chunk['id'] for chunk in manifest['chunks']}):
@@ -113,13 +147,13 @@ class ChunkProjection:
         return index
 
     def refresh(self, nodes, basis, principal, previous=None):
-        wanted = sorted(chunks(nodes, self.provider), key=lambda chunk: chunk['id'])
+        wanted = sorted(self._chunks(nodes), key=lambda chunk: chunk['id'])
         old = {}
         if self._compatible(previous, principal):
             try:
                 stored = self._stored(previous)
                 prior = {chunk['id']: chunk for chunk in previous['chunks']}
-                old = {identity: (prior[identity], vector) for identity, vector
+                old = {identity: (prior[identity], list(vector)) for identity, vector
                        in zip(stored['node_ids'], stored['vectors'])}
             except (ValueError, KeyError, TypeError):
                 old = {}
@@ -137,25 +171,38 @@ class ChunkProjection:
         self.store.replace(name, index)
         manifest = {'format': FORMAT, 'namespace': name, 'realm': self.realm,
                     'provider': deepcopy(self.provider.binding),
-                    'chunker': {'id': CHUNKER, 'tokens': MAX_TOKENS, 'overlap': OVERLAP},
+                    'chunker': self._chunker_binding(),
                     'material': material_basis(nodes, basis, principal),
                     'chunks': wanted, 'indexSha256': index_digest(index)}
         self._stored(manifest)
         return manifest, {'embeddedChunks': len(missing), 'retainedChunks': len(wanted) - len(missing)}
 
-    def rank(self, nodes, basis, principal, query, manifest):
+    def validate(self, nodes, basis, principal, manifest):
         if (not self._compatible(manifest, principal)
                 or manifest.get('material') != material_basis(nodes, basis, principal)
-                or manifest.get('chunks') != sorted(chunks(nodes, self.provider), key=lambda chunk: chunk['id'])):
+                or manifest.get('chunks') != sorted(self._chunks(nodes), key=lambda chunk: chunk['id'])):
             raise ContextError('Semantic projection does not match the authorized source basis')
-        stored = self._stored(manifest)
+        return self._stored(manifest)
+
+    def rank_chunks(self, nodes, basis, principal, query, manifest):
+        stored = self.validate(nodes, basis, principal, manifest)
         query_vector = checked_vectors(self.provider.embed_query(query), 1, self.provider.dim)[0]
-        by_id = dict(zip(stored['node_ids'], stored['vectors']))
-        best = {}
+        optimized = (getattr(self.provider, 'similarities', None)
+                     if getattr(self.provider, 'ranking_protocol', None) == 'cosine-batch/v1' else None)
+        scores = (optimized(stored['vectors'], query_vector) if callable(optimized) else
+                  [sum(a * b for a, b in zip(vector, query_vector)) for vector in stored['vectors']])
+        if (type(scores) is not list or len(scores) != len(stored['node_ids'])
+                or any(type(score) not in (int, float) or not math.isfinite(score) for score in scores)):
+            raise ContextError('Semantic ranking returned invalid similarities')
+        by_id = dict(zip(stored['node_ids'], scores))
+        candidates = []
         for chunk in manifest['chunks']:
-            score = sum(a * b for a, b in zip(by_id[chunk['id']], query_vector))
-            candidate = {'recordId': chunk['recordId'], 'cosine': score, 'chunk': deepcopy(chunk)}
-            previous = best.get(chunk['recordId'])
-            if previous is None or (-score, chunk['id']) < (-previous['cosine'], previous['chunk']['id']):
-                best[chunk['recordId']] = candidate
+            score = by_id[chunk['id']]
+            candidates.append({'recordId': chunk['recordId'], 'cosine': score, 'chunk': copy_chunk(chunk)})
+        return sorted(candidates, key=lambda row: (-row['cosine'], row['chunk']['id']))
+
+    def rank(self, nodes, basis, principal, query, manifest):
+        best = {}
+        for row in self.rank_chunks(nodes, basis, principal, query, manifest):
+            best.setdefault(row['recordId'], row)
         return sorted(best.values(), key=lambda row: (-row['cosine'], row['recordId']))

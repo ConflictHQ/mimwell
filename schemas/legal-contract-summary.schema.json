@@ -1,0 +1,145 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "legal-contract-summary.schema.json",
+ "title": "Reviewed contract summary (#597)",
+ "description": "The input of scripts/legal-pack-import.py: a human-reviewed summary of one contract, never its text. Cross-references (an obligation's clause, owner and key_date; a contract's governs matters and supersedes contracts; an amendment's supersedes amendments; id uniqueness; a title that names no party or client) are checked by the importer.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": ["format", "review", "contract", "parties"],
+ "$defs": {
+  "slug": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+  "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+  "text": {"type": "string", "minLength": 1}
+ },
+ "properties": {
+  "format": {"const": "mimwell-legal-summary/v1"},
+  "review": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["status", "reviewed_by", "reviewed_on"],
+   "properties": {
+    "status": {"enum": ["draft", "reviewed"]},
+    "reviewed_by": {"$ref": "#/$defs/text"},
+    "reviewed_on": {"$ref": "#/$defs/date"}
+   }
+  },
+  "contract": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["id", "title", "status"],
+   "properties": {
+    "id": {"$ref": "#/$defs/slug"},
+    "title": {"$ref": "#/$defs/text"},
+    "status": {"enum": ["pending", "active", "expired", "terminated"]},
+    "effective_date": {"$ref": "#/$defs/date"},
+    "client": {"$ref": "#/$defs/text"},
+    "total_value": {"type": "number", "minimum": 0},
+    "currency": {"$ref": "#/$defs/text"},
+    "engagement": {"type": "string", "pattern": "^\\S+$", "description": "Id of the business engagement this contract governs; read only by the join-legal-business overlay (#597)."},
+    "organization": {"type": "string", "pattern": "^\\S+$", "description": "Id of the business organization this contract governs; read only by the join-legal-business overlay (#597)."},
+    "governs": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/slug"}},
+    "supersedes": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/slug"}}
+   }
+  },
+  "parties": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "name", "role"],
+    "properties": {
+     "id": {"$ref": "#/$defs/slug"},
+     "name": {"$ref": "#/$defs/text"},
+     "role": {"$ref": "#/$defs/text"},
+     "contact": {"$ref": "#/$defs/text"}
+    }
+   }
+  },
+  "clauses": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "number", "type", "text_excerpt"],
+    "properties": {
+     "id": {"$ref": "#/$defs/slug"},
+     "number": {"$ref": "#/$defs/text"},
+     "type": {"$ref": "#/$defs/slug"},
+     "text_excerpt": {"type": "string", "minLength": 1, "maxLength": 500}
+    }
+   }
+  },
+  "obligations": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "clause", "owner", "description"],
+    "properties": {
+     "id": {"$ref": "#/$defs/slug"},
+     "clause": {"$ref": "#/$defs/slug"},
+     "owner": {"$ref": "#/$defs/slug"},
+     "description": {"$ref": "#/$defs/text"},
+     "due_date": {"$ref": "#/$defs/date"},
+     "key_date": {"$ref": "#/$defs/slug"},
+     "amount": {"type": "number", "minimum": 0}
+    }
+   }
+  },
+  "key_dates": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "type", "date"],
+    "properties": {
+     "id": {"$ref": "#/$defs/slug"},
+     "type": {"enum": ["renewal", "termination", "notice"]},
+     "date": {"$ref": "#/$defs/date"}
+    }
+   }
+  },
+  "amendments": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "effective_date", "summary"],
+    "properties": {
+     "id": {"$ref": "#/$defs/slug"},
+     "effective_date": {"$ref": "#/$defs/date"},
+     "summary": {"$ref": "#/$defs/text"},
+     "supersedes": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/slug"}}
+    }
+   }
+  },
+  "matters": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "title"],
+    "properties": {
+     "id": {"$ref": "#/$defs/slug"},
+     "title": {"$ref": "#/$defs/text"},
+     "reference": {"$ref": "#/$defs/text"}
+    }
+   }
+  },
+  "signatures": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "signer", "role", "signed_on"],
+    "properties": {
+     "id": {"$ref": "#/$defs/slug"},
+     "signer": {"$ref": "#/$defs/text"},
+     "role": {"$ref": "#/$defs/text"},
+     "signed_on": {"$ref": "#/$defs/date"}
+    }
+   }
+  }
+ }
+}

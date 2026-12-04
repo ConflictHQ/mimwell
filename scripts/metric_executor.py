@@ -121,6 +121,11 @@ def source_bindings(path=None):
         value = json.loads(Path(filename).read_text())
     except (OSError, ValueError) as exc:
         raise MetricExecutionError("metric source bindings are unavailable") from exc
+    return parse_source_bindings(value)
+
+
+def parse_source_bindings(value):
+    """Validate the same host binding document for person and App adapters."""
     if not isinstance(value, dict) or set(value) != {"format", "sources"} or value["format"] != "metric-sources/v1":
         raise MetricExecutionError("metric source bindings have an unsupported format")
     sources = value["sources"]
@@ -187,6 +192,32 @@ def validate_receipted_metric(root, authority, metric):
     except (TypeError, ValueError) as exc:
         raise MetricExecutionError("metric definition is not finite JSON data") from exc
     return _VerifiedProjection(_TRUST_TOKEN, metric["id"], expected_governance, digest)
+
+
+def bind_current_metric(root, authority, metric):
+    """Attach only the real committed receipt to an authorized native definition.
+
+    Reuse the ordinary receipt validator for the final exact definition check;
+    native content can never assert its own governance revision.
+    """
+    from copy import deepcopy
+    from projection_receipts import load
+    try:
+        selected = [(payload, receipt) for consumer, payload, receipt in load(root, authority["binding"])
+                    if consumer == "semantic-layer"]
+        if len(selected) != 1:
+            raise MetricExecutionError("receipted semantic-layer projection is missing")
+        _payload, receipt = selected[0]
+        current = deepcopy(metric)
+        current["data"]["governance"] = {
+            "consumer": "semantic-layer", "authority": receipt["authority"],
+            "binding": receipt["binding"], "sequence": receipt["sequence"],
+            "projectionSha256": receipt["sha256"],
+        }
+        validate_receipted_metric(root, authority, current)
+        return current
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise MetricExecutionError("current metric projection is unavailable") from exc
 
 
 def _quoted(identifier):
@@ -370,25 +401,53 @@ def build_query(metric, arguments, *, entity, fields, source_node, verification)
     return sql, parameters, limit, source_node, referenced
 
 
-def execute_metric(metric, arguments, *, entity, fields, source_node, database, projection_root, authority):
+def execute_metric(metric, arguments, *, entity, fields, source_node, database, projection_root, authority, read_guard=None):
+    query_started = None
+
+    def current():
+        if read_guard is not None:
+            if not callable(read_guard):
+                raise MetricExecutionError("trusted metric read guard required")
+            read_guard()
+            if query_started is not None and time.monotonic() - query_started > QUERY_SECONDS:
+                raise MetricExecutionError("metric query exceeded its time limit")
+
+    current()
     verification = validate_receipted_metric(projection_root, authority, metric)
     sql, parameters, limit, _, referenced = build_query(
         metric, arguments, entity=entity, fields=fields, source_node=source_node, verification=verification)
+    current()
     path = Path(database)
     if not path.is_absolute() or not path.is_file():
         raise MetricExecutionError("bound metric database is unavailable")
     uri = "file:" + quote(str(path), safe="/:\\") + "?mode=ro"
     connection = None
     started = time.monotonic()
+    query_started = started
+    guard_failed = False
     try:
+        current()
         connection = sqlite3.connect(uri, uri=True, timeout=0.25)
         connection.execute("PRAGMA query_only=ON")
         connection.execute("PRAGMA busy_timeout=250")
         connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_RESULT_VALUE_BYTES)
-        connection.set_progress_handler(lambda: int(time.monotonic() - started > QUERY_SECONDS), 1000)
+
+        def progress():
+            nonlocal guard_failed
+            if time.monotonic() - started > QUERY_SECONDS:
+                return 1
+            try:
+                current()
+            except Exception:
+                guard_failed = True
+                return 1  # No rows are released after an interrupted authorization check.
+            return 0
+
+        connection.set_progress_handler(progress, 1000)
         # Begin before inspecting sqlite_master/table_info so schema validation and
         # execution share one SQLite read snapshot.
         connection.execute("BEGIN")
+        current()
         catalog = {row[1]: row for row in connection.execute(f"PRAGMA table_info({_quoted(entity)})")}
         columns = set(catalog)
         # All execution identifiers were checked against the compiled catalog; verify the used columns physically.
@@ -403,6 +462,7 @@ def execute_metric(metric, arguments, *, entity, fields, source_node, database, 
             if isinstance(expected, dict) and type(expected.get("is_pk")) is bool \
                     and expected["is_pk"] != bool(actual[5]):
                 raise MetricExecutionError("metric source key metadata has drifted from the reviewed catalog")
+        current()
         cursor = connection.execute(sql, parameters)
         names = [column[0] for column in cursor.description]
         output_rows = []
@@ -410,6 +470,7 @@ def execute_metric(metric, arguments, *, entity, fields, source_node, database, 
                                       "unit": metric["data"]["unit"], "format": metric["data"]["format"],
                                       "rows": []}, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         while True:
+            current()
             row = cursor.fetchone()
             if row is None:
                 break
@@ -446,8 +507,12 @@ def execute_metric(metric, arguments, *, entity, fields, source_node, database, 
             raise MetricExecutionError("metric result is not finite JSON data") from exc
         if len(encoded_result) > MAX_RESULT_BYTES:
             raise MetricExecutionError("metric result exceeds the configured byte limit")
+        current()
         return result
     except sqlite3.OperationalError as exc:
+        if guard_failed:
+            current()  # Preserve a still-current authentication refusal without exposing SQL.
+            raise MetricExecutionError("metric request is no longer current") from None
         if "interrupted" in str(exc).lower():
             raise MetricExecutionError("metric query exceeded its time limit") from exc
         raise MetricExecutionError("metric source query failed or its schema changed") from exc

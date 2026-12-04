@@ -11,6 +11,7 @@
     "source": { "type": "string", "minLength": 1 },
     "target": { "type": "string", "minLength": 1 },
     "rel": { "type": "string" },
+    "scope": { "const": "parent", "description": "The target is an entity of the parent well, resolved by the parent at intake (#592); it need not be a node of this brain." },
     "class": { "type": "string", "enum": ["structural", "semantic"] },
     "evidence": { "$ref": "evidence.schema.json#/$defs/bundle" },
     "data": { "type": "object" }

@@ -252,10 +252,33 @@ def _darwin_metadata(fd):
             raise MigrationError("cannot release the native ACL inspection objects")
 
 
+# The label an SELinux host puts on every inode. The kernel sets it from policy,
+# not the operator, so it is no more "extra metadata" than the layout flags are.
+_SELINUX_LABEL = "security.selinux"
+
+
+def _selinux_label(fd):
+    """The inode's SELinux label, or None where there is none.
+
+    A host without SELinux, and a container whose filesystem carries no
+    labels, have none; nothing here requires one.
+    """
+    if sys.platform != "linux" or not hasattr(os, "listxattr"):
+        return None
+    try:
+        if _SELINUX_LABEL not in os.listxattr(fd):
+            return None
+        return os.getxattr(fd, _SELINUX_LABEL)
+    except OSError as exc:
+        raise MigrationError(f"cannot establish the plain JSON metadata profile: {exc}") from None
+
+
 def _plain_metadata(fd):
     """Refuse metadata that the byte preimages cannot restore.
 
-    Linux POSIX ACLs are exposed as system.posix_acl_* xattrs. The inode-flag
+    Linux POSIX ACLs are exposed as system.posix_acl_* xattrs. The SELinux
+    label is the one xattr allowed: an SELinux host labels every inode, and
+    publication checks that the replacement carries the same one. The inode-flag
     ioctl also covers user flags such as nodump/immutable/project inheritance.
     Only extent/inline layout and directory indexing bits may be filesystem-set.
     Darwin uses SDK descriptor ACL/xattr APIs and stat flags. Other platforms
@@ -272,7 +295,7 @@ def _plain_metadata(fd):
         raise MigrationError("plain-metadata apply/recovery requires the declared 64-bit Linux profile")
     try:
         import fcntl
-        if os.listxattr(fd):
+        if any(name != _SELINUX_LABEL for name in os.listxattr(fd)):
             raise MigrationError("extended attributes/ACLs are outside the plain JSON mutation profile")
         flags = array("L", [0])
         # Linux _IOR('f', 1, long), only on the explicitly selected ABI above.
@@ -708,6 +731,10 @@ def _publish(directory, state, index, row, expected, raw, *, restoring=False):
                 os.fchown(fd, -1, row["input"]["identity"]["gid"])
                 os.fchmod(fd, row["input"]["identity"]["mode"])
                 _plain_metadata(fd)
+                # Replacing the inode must not relabel the file. Both sides
+                # unlabelled is the same answer as both labelled alike.
+                if _selinux_label(fd) != _selinux_label(source_fd):
+                    raise MigrationError("replacement would change the file's SELinux label")
                 os.fsync(fd)
             finally:
                 os.close(fd)

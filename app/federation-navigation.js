@@ -36,7 +36,7 @@
       return identity(value) ? value : null;
     }
     function link(id) {
-      const a = node('a', easy() ? names.get(id) || 'Connected brain' : id);
+      const a = node('a', easy() ? names.get(id) || 'Connected knowledge well' : id);
       a.href = '#participant=' + encodeURIComponent(id);
       a.dataset.participant = id;
       return a;
@@ -47,7 +47,7 @@
           !Array.isArray(graph.links) || !Array.isArray(graph.truncation) || !Array.isArray(result.paths) ||
           !Array.isArray(result.truncation) || !Array.isArray(result.cycleLinks) || !result.focus ||
           !graph.authorization || !Array.isArray(graph.unavailable)) throw new Error('Invalid navigation');
-      names = new Map(graph.participants.map((p, i) => [p.id, p.name || 'Connected brain ' + (i + 1)]));
+      names = new Map(graph.participants.map((p, i) => [p.id, p.name || 'Connected knowledge well ' + (i + 1)]));
       const ids = new Set(graph.participants.map(p => p.id));
       if (ids.size !== graph.participants.length || ![...ids].every(identity) ||
           graph.links.some(e => !ids.has(e.source) || !ids.has(e.target) || !['owned_by','member','peer'].includes(e.relation)) ||
@@ -55,23 +55,23 @@
             !Array.isArray(p.relations) || p.relations.length !== p.participants.length - 1 ||
             p.relations.some(relation => !['owned_by','member','peer'].includes(relation)))) throw new Error('Invalid graph');
       const partial = [...new Set([...graph.truncation, ...result.truncation])];
-      status.textContent = graph.participants.length + ' visible brains · ' + graph.links.length + ' relationships' +
+      status.textContent = graph.participants.length + ' visible knowledge wells · ' + graph.links.length + ' relationships' +
         (partial.length ? ' · Partial result (' + partial.join(', ') + ')' : '');
       const scope = node('p', (easy() ? 'Showing connections from: ' : 'Visible roots: ') + (roots.filter(id => ids.has(id)).map(id => easy() ? names.get(id) : id).join(', ') || 'none'), 'ks-note');
       const list = node('section', null, 'ks-card');
-      list.setAttribute('aria-label', 'Visible brains');
-      list.append(node('h2', 'Visible brains'));
+      list.setAttribute('aria-label', 'Visible knowledge wells');
+      list.append(node('h2', 'Visible knowledge wells'));
       const ul = node('ul');
       for (const participant of graph.participants) {
         const li = node('li'); li.append(link(participant.id)); ul.append(li);
       }
       list.append(ul);
       const detail = node('section', null, 'ks-card');
-      detail.setAttribute('aria-label', 'Brain identity and paths');
+      detail.setAttribute('aria-label', 'Knowledge well identity and paths');
       const selected = graph.participants.find(p => p.id === result.focus.participant);
       if (selected) {
         if (easy()) {
-          detail.append(node('h2', names.get(selected.id)), node('p', 'Selected brain. Information shown here belongs to its source; changes require that brain’s permission.'));
+          detail.append(node('h2', names.get(selected.id)), node('p', 'Selected knowledge well. Information shown here belongs to its source; changes require that knowledge well’s permission.'));
           const deeper = node('button', 'Go deeper in Advanced view'); deeper.type = 'button';
           deeper.onclick = () => global.KBEasyView.setMode('advanced', true); detail.append(deeper);
         }
@@ -102,10 +102,10 @@
           row.append(link(edge.source), document.createTextNode(' — ' + edge.relation + ' → '), link(edge.target));
           exact.append(row);
         }
-      } else detail.append(node('p', result.focus.state === 'none' ? 'Choose a brain to inspect its identity and paths.' : 'Brain unavailable in this view.'));
+      } else detail.append(node('p', result.focus.state === 'none' ? 'Choose a knowledge well to inspect its identity and paths.' : 'Knowledge well unavailable in this view.'));
       const fragment = document.createDocumentFragment();
       fragment.append(scope, list, detail);
-      if (result.cycleLinks.length) fragment.append(node('p', 'Cycle closures encountered during path search: ' + result.cycleLinks.length + '. Paths never repeat a brain.', 'ks-note'));
+      if (result.cycleLinks.length) fragment.append(node('p', 'Cycle closures encountered during path search: ' + result.cycleLinks.length + '. Paths never repeat a knowledge well.', 'ks-note'));
       if (graph.unavailable.length) fragment.append(node('p', 'Some requested roots are unavailable.', 'ks-note'));
       fragment.append(node('p', 'Membership, ownership and peer relationships are distinct. These results do not grant record access.', 'ks-note'));
       content.replaceChildren(fragment);
@@ -121,7 +121,7 @@
       const timeout = setTimeout(() => { if (current === sequence) controller.abort(); }, 12000);
       content.replaceChildren();
       if(typeof observers.clear==='function')observers.clear();
-      status.textContent = 'Loading visible brains…';
+      status.textContent = 'Loading visible knowledge wells…';
       host.setAttribute('aria-busy', 'true');
       try {
         const response = await fetch('/brain-navigation', {method:'POST', credentials:'same-origin',

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "conflict:schema/vault-object/v1",
+  "title": "Vault object",
+  "description": "An encrypted key-vault object stored in a well at vault/<id>.vault.json (#775). Ciphertext only: the key is per well, held by the host or the environment, never in the well. Always marked client-restricted; every other artifact carries the reference vault:<id> only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "schema", "id", "marking", "algorithm", "key_id", "nonce", "ciphertext"],
+  "properties": {
+    "kind": {"const": "vault"},
+    "schema": {"const": 1},
+    "id": {"type": "string", "pattern": "^[a-z0-9]{12,64}$"},
+    "marking": {"const": "client-restricted"},
+    "algorithm": {"const": "AES-256-GCM"},
+    "key_id": {"type": "string", "minLength": 1},
+    "nonce": {"type": "string", "description": "base64, 12 bytes"},
+    "ciphertext": {"type": "string", "description": "base64, includes the GCM tag; bound to the vault id as associated data"},
+    "label": {"type": "string", "description": "Optional non-secret description."}
+  }
+}

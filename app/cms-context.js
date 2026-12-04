@@ -44,10 +44,10 @@
   function mount(host,settings,writer){
     settings=validateSettings(settings);if(!writer||typeof writer.selectAuthority!=='function'||typeof writer.suspendOwner!=='function'||!global.KBFederationNavigation)throw Error('Existing CMS/navigation components required');
     host.replaceChildren();const navigation=element('section'),selection=element('section'),guidance=element('section'),status=element('p');status.setAttribute('role','status');
-    navigation.setAttribute('aria-label','Owning brain navigation');selection.setAttribute('aria-label','Explicit owning-writer selection');guidance.setAttribute('aria-label','Selected component skill and field guidance');
-    host.append(element('h2','Choose the owning brain'),element('p','Navigation does not grant record access or change the connected writer. Select its explicitly configured writer, then use freshly verified workbench actions.'),navigation,selection,guidance,status);
+    navigation.setAttribute('aria-label','Owning knowledge well navigation');selection.setAttribute('aria-label','Explicit owning-writer selection');guidance.setAttribute('aria-label','Selected component skill and field guidance');
+    host.append(element('h2','Choose the owning knowledge well'),element('p','Navigation does not grant record access or change the connected writer. Select its explicitly configured writer, then use freshly verified workbench actions.'),navigation,selection,guidance,status);
     let generation=0,controller=null,current=null;
-    function clear(){++generation;if(controller)controller.abort();controller=null;current=null;selection.replaceChildren();guidance.replaceChildren();writer.suspendOwner();status.textContent='Choose a visible brain. Existing uncertain proposals remain in their original writer until reconciled.';}
+    function clear(){++generation;if(controller)controller.abort();controller=null;current=null;selection.replaceChildren();guidance.replaceChildren();writer.suspendOwner();status.textContent='Choose a visible knowledge well. Existing uncertain proposals remain in their original writer until reconciled.';}
     function renderGuidance(report){
       guidance.replaceChildren(element('h3','Recipe '+report.recipe.id+'@'+report.recipe.version),element('p','Pinned declaration guidance. This does not install components, change configuration, grant access or execute skills.'));
       const selected=new Set();

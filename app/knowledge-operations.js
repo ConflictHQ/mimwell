@@ -6,7 +6,7 @@
   const canonical=value=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':value&&typeof value==='object'?'{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}':JSON.stringify(value);
   const same=(a,b)=>canonical(a)===canonical(b);
   async function validate(report,request) {
-    if(!['knowledge-operation-request/v1','knowledge-operation-request/v2','knowledge-operation-request/v3','knowledge-operation-request/v4','knowledge-operation-request/v5','knowledge-operation-request/v6','knowledge-operation-request/v9','knowledge-operation-request/v10','knowledge-operation-request/v11','knowledge-operation-request/v12','knowledge-operation-request/v13'].includes(request.format)||
+    if(!['knowledge-operation-request/v1','knowledge-operation-request/v2','knowledge-operation-request/v3','knowledge-operation-request/v4','knowledge-operation-request/v5','knowledge-operation-request/v6','knowledge-operation-request/v9','knowledge-operation-request/v10','knowledge-operation-request/v11','knowledge-operation-request/v12','knowledge-operation-request/v13','knowledge-operation-request/v14'].includes(request.format)||
       report?.format!==request.format.replace('knowledge-operation-request/','knowledge-operation/')||report.state!=='completed'||
       report.authority!==request.authority||report.operation!==request.operation||
       typeof report.nativeWire!=='string'||!/^[a-f0-9]{64}$/.test(report.nativeSha256)||
@@ -92,19 +92,19 @@
       'file-group-review':['file.group.review'],'file-group-status':['file.group.status'],
       'file-group-publish':['file.group.destination-publish']
     };
-    let sequence=0, controller=null, activeWrite=false, uncertain=false, principal=null, description=null, selectedRecord=null,
+    let sequence=0, controller=null, activeWrite=false, activeMutation=null, uncertain=null, nativeAttempt=null, pendingNative=null, pendingFile=null, principal=null, description=null, selectedRecord=null,
       capture=null, extraction=null, sourcePreview=null, proposal=null, publication=null, transfer=null, sourcePage=null, proposalPage=null,
       fileSource=null, fileProposal=null, fileHistory=null, fileAttempt=null, fileProfile=null, fileProfileSha=null, recordPage=null;
     const fileRecordInputs=new Map();
     let nativeDataProfile=null;
     const nativeDataInputs=new Map();
     const inputs={}, buttons=[], outputs=[];
-    const status=node('p','Choose the brain you are allowed to change, then connect to begin.');status.setAttribute('role','status');
+    const status=node('p','Choose the knowledge well you are allowed to change, then connect to begin.');status.setAttribute('role','status');
     const identity=node('p');identity.className='ko-coordinate';
     const capabilityView=node('section');capabilityView.className='ko-panel ko-capabilities';capabilityView.hidden=true;capabilityView.setAttribute('aria-label','Available actions');
     const settings=node('section');settings.className='ko-connect';
     function field(parent,name,label,{type='text',value=''}={}) {
-      const plain={authority:'Brain to change',record:'Record reference',collection:'Type of information',evidence:'Source for this change',reason:'Why this should change',reviewCollection:'Type of suggestion'};
+      const plain={authority:'Knowledge well to change',record:'Record reference',collection:'Type of information',evidence:'Source for this change',reason:'Why this should change',reviewCollection:'Type of suggestion'};
       const wrap=node('label',plain[name]||label),input=node(type==='textarea'?'textarea':type==='select'?'select':'input');
       input.id='ko-'+name;input.name=name;if(input.tagName==='INPUT')input.type=type;
       if(type!=='select'){input.value=value;input.maxLength=type==='textarea'?65536:2000;}
@@ -112,6 +112,7 @@
       wrap.htmlFor=input.id;wrap.append(input);parent.append(wrap);inputs[name]=input;return input;
     }
     field(settings,'authority','Authority',{value:options.authority||''});
+    let ownerAlias=inputs.authority.value;
     function button(parent,name,label,handler,{ready=false}={}) {
       const control=node('button',label);control.type='button';control.dataset.action=name;control.disabled=!ready;
       control.onclick=()=>{if(!controller)handler();};parent.append(control);buttons.push(control);return control;
@@ -133,6 +134,7 @@
       const dataReady=canDraft&&capabilities?.recordPatchVersions?.includes("v12")===true&&nativeDataProfile!==null;
       for(const control of [inputs.nativeDataSet,inputs.nativeDataRemove,...nativeDataInputs.values()])control.disabled=!dataReady;
       syncFileRecord();
+      renderNativePending();
     }
     const tabs=node('nav');tabs.className='ko-tabs';tabs.setAttribute('aria-label','Knowledge tasks');
     const panels={};
@@ -182,11 +184,13 @@
       display(sourceView,'Source registration',result);captureButton.disabled=false;
     }));
     const captureButton=button(c,'source-capture','Capture source',()=>task('Capturing the selected source…',true,async call=>{
+      capture=sourcePreview=extraction=null;extractButton.disabled=useText.disabled=true;
       capture=await call('source.capture',{source:inputs.source.value,expectedSourceSha256:null});
       sourcePreview=await call('source.extraction-preview',{source:inputs.source.value,captureSha256:capture.captureSha256});
       display(sourceView,'Extraction preview',sourcePreview);extractButton.disabled=false;
     }));
     const extractButton=button(c,'source-extract','Extract text',()=>task('Extracting the captured source…',true,async call=>{
+      extraction=null;useText.disabled=true;
       extraction=await call('source.extract',{source:inputs.source.value,captureSha256:capture.captureSha256,expectedProfileSha256:sourcePreview.profileSha256});
       display(sourceView,'Extracted text',extraction.segments.map(segment=>segment.text).join(''));
       sourceView.append(node('p','Capture '+extraction.captureSha256+' · '+extraction.coverage));useText.disabled=false;
@@ -398,8 +402,77 @@
     const nextProposals=button(v,'proposal-next','Next proposals',()=>discoverProposals(proposalPage?.nextCursor));
     field(v,'proposal','Proposal ID');field(v,'reviewReason','Review reason');
     const proposalView=output(v,'Proposal inspection');
+    const nativeRecoveryView=output(v,'Pending native request');
+    const nativeRecover=button(v,'proposal-reconcile','Inspect pending request',()=>task('Reconciling the original native request…',false,async call=>{
+      const pending=nativeAttempt||(uncertain?.kind==='native'?uncertain:null)||pendingNative;
+      if(!pending)throw Error('No native request is pending');
+      if(pending.authority!==inputs.authority.value||pending.principal!==principal||pending.binding!==capabilities?.binding)throw Error('Restore the original writer before recovery');
+      let observed;
+      const known=pending.proposalId||pending.proposal;
+      if(known)observed=await call('proposal.inspect',{proposal:known});
+      else{
+        const result=await call('proposal.reconcile',{record:pending.record,requestId:pending.requestId},'v14');
+        if(result.state!=='found'){
+          renderNativePending('No proposal is visible yet. The original request may still be in flight; do not submit another change.');return;
+        }
+        observed=result.inspection;
+      }
+      resolveNativeObservation(observed);
+      proposal=observed;inputs.proposal.value=observed.proposal.id;renderProposal();show('review');
+    }));
+    function nativeOpen(value){return !!value&&!['rejected','withdrawn','committed','committed-unattributed'].includes(value.lifecycle?.state);}
+    function pendingOwner(){
+      const groupSettled=Array.isArray(groupStatuses?.destinations)&&groupStatuses.destinations.length>0&&groupStatuses.destinations.every(row=>row.state==='published');
+      return !!((controller&&activeWrite)||uncertain||nativeAttempt||pendingNative||pendingFile||fileAttempt||nativeOpen(proposal)||(fileProposal&&fileProposal.published!==true)||(!groupSettled&&(groupRequestId||groupProposal)));
+    }
+    function renderNativePending(message=''){
+      const pending=nativeAttempt||(uncertain?.kind==='native'?uncertain:null)||pendingNative;
+      nativeRecoveryView.replaceChildren();nativeRecoveryView.hidden=!pending;
+      nativeRecover.hidden=!pending;
+      if(!pending){nativeRecover.disabled=true;return;}
+      nativeRecoveryView.append(node('h3','Original native request retained'),node('p',message||'Keep this writer selected until the original proposal has been inspected and settled.'),
+        node('p','Record: '+(pending.record||'Inspect the retained proposal')+' · Request: '+(pending.requestId||pending.proposal||pending.proposalId||'known operation')),
+        node('pre',JSON.stringify(pending.arguments,null,2)));
+      const operation=(pending.proposalId||pending.proposal)?'proposal.inspect':'proposal.reconcile';
+      nativeRecover.disabled=!capabilities?.operations.includes(operation);
+      if(nativeRecover.disabled)nativeRecoveryView.append(node('p','This registration does not offer the required recovery read. Keep the retained request for the operator; do not create a replacement.'));
+    }
+    function clearUncertainty(kind,identity){
+      if(uncertain?.kind===kind&&uncertain.authority===inputs.authority.value&&uncertain.principal===principal&&uncertain.binding===capabilities?.binding&&[uncertain.requestId,uncertain.proposal,uncertain.proposalId].includes(identity))uncertain=null;
+    }
+    function resolveFileObservation(value){
+      if(!uncertain||uncertain.authority!==inputs.authority.value||uncertain.principal!==principal||uncertain.binding!==capabilities?.binding)return;
+      const id=value?.id;
+      if(uncertain.kind==='file'&&[uncertain.requestId,uncertain.proposal].includes(id)){
+        const complete=(['file.propose','file.propose-binary'].includes(uncertain.operation))||
+          (uncertain.operation==='file.review'&&value.reviewers?.includes(uncertain.principal))||
+          (uncertain.operation==='file.publish'&&value.published===true);
+        if(complete)uncertain=null;
+      }else if(uncertain.kind==='group'&&[uncertain.requestId,uncertain.proposal].includes(id)){
+        if(['file.group.propose','file.group.propose-binary'].includes(uncertain.operation)||
+          (uncertain.operation==='file.group.review'&&value.reviewers?.includes(uncertain.principal)))uncertain=null;
+      }
+    }
+    function resolveNativeObservation(observed){
+      if(!observed?.proposal?.request||!observed.lifecycle)throw Error('Invalid recovered proposal');
+      const value=observed.proposal,pending=nativeAttempt;
+      pendingNative=nativeOpen(observed)?{proposalId:value.id,record:value.request.record,requestId:value.request.id,
+        authority:inputs.authority.value,principal,binding:capabilities?.binding,arguments:{proposal:value.id}}:null;
+      if(pending&&value.actor===pending.principal&&value.contract===pending.binding&&value.request.id===pending.requestId&&value.request.record===pending.record){
+        pending.proposalId=value.id;
+        if(uncertain?.kind==='native'&&['proposal.propose','record.patch-propose'].includes(uncertain.operation))uncertain=null;
+        nativeAttempt=null;
+      }
+      if(uncertain?.kind==='native'&&uncertain.proposal===value.id){
+        const state=observed.lifecycle.state;
+        const reflected=!nativeOpen(observed)||(uncertain.operation==='proposal.review'&&state==='approved')||
+          (uncertain.operation==='proposal.dispose'&&state===({reject:'rejected',defer:'deferred',withdraw:'withdrawn'}[uncertain.arguments.action]));
+        if(reflected)uncertain=null;
+      }
+      renderNativePending();
+    }
     const loadProposal=button(v,'proposal-inspect','Inspect proposal',()=>task('Loading the current proposal…',false,async call=>{
-      proposal=await call('proposal.inspect',{proposal:inputs.proposal.value});renderProposal();
+      proposal=await call('proposal.inspect',{proposal:inputs.proposal.value});resolveNativeObservation(proposal);renderProposal();
     }));
     const decisions={};
     for(const [action,label] of [['approve','Approve'],['reject','Reject'],['defer','Defer'],['withdraw','Withdraw']]) {
@@ -408,7 +481,7 @@
         const arguments_={proposal:proposal.proposal.id,expectedProposalSha256:proposal.proposalSha256,reason:inputs.reviewReason.value};
         await call(action==='approve'?'proposal.review':'proposal.dispose',action==='approve'?arguments_:{...arguments_,action});
         clearQueue();
-        proposal=await call('proposal.inspect',{proposal:inputs.proposal.value});renderProposal();
+        proposal=await call('proposal.inspect',{proposal:inputs.proposal.value});resolveNativeObservation(proposal);renderProposal();
       }));
     }
     field(v,'confirmCommit','Apply this change to the authority',{type:'checkbox'});
@@ -687,7 +760,7 @@
     }));
     const fileReconcile=button(f,'file-reconcile','Inspect uncertain proposal',()=>task('Checking the existing file proposal…',false,async call=>{
       if(!fileAttempt)throw Error('No uncertain file proposal is available');
-      fileProposal=await call('file.proposal-inspect',{proposal:fileAttempt.id});fileAttempt=null;uncertain=false;
+      fileProposal=await call('file.proposal-inspect',{proposal:fileAttempt.id});fileAttempt=null;resolveFileObservation(fileProposal);
       inputs.fileProposalId.value=fileProposal.id;
       display(fileView,'Reconciled proposal',fileProposal);fileProposalInspect.disabled=false;
     }));
@@ -749,7 +822,7 @@
       groupProposal=await call('file.group.proposal-inspect',{proposal:groupRequestId});
       inputs.fileGroupProposalId.value=groupProposal.id;display(groupView,'Reconciled group proposal',groupProposal);
       groupStatus.disabled=false;groupReview.disabled=!capabilities?.operations.includes('file.group.review')||groupProposal.stale!==false;
-      groupProposalInspect.disabled=false;uncertain=false;
+      groupProposalInspect.disabled=false;resolveFileObservation(groupProposal);
     }));
     const groupProposalInspect=button(f,'file-group-proposal-inspect','Inspect group proposal',()=>task('Inspecting the selected group proposal…',false,async call=>{
       const id=inputs.fileGroupProposalId.value.trim();if(!id)throw Error('Enter a group proposal ID first');
@@ -772,6 +845,7 @@
     const groupStatus=button(f,'file-group-status','Reconcile destination publication status',()=>task('Checking each destination ref independently…',false,async call=>{
       if(!groupProposal)throw Error('Inspect a group proposal first');
       groupStatuses=await call('file.group.status',{proposal:groupProposal.id});
+      if(groupStatuses.destinations.every(row=>row.state!=='outcome-unknown'))clearUncertainty('group',groupProposal.id);
       groupView.replaceChildren(node('h3','Independent destination status'));
       groupView.append(node('p','Proposal reason: '+(groupProposal.reason||'No reason recorded.')));
       groupView.append(node('p','Each destination is checked and published independently.'));
@@ -798,27 +872,40 @@
       groupView.append(node('p','Each destination is a separate local compare-and-swap. Reconcile after an interrupted response; there is no cross-repository atomicity.'));
     }));
     function clearKnowledge() {
+      if(nativeOpen(proposal)){
+        const value=proposal.proposal;
+        pendingNative={proposalId:value.id,record:value.request.record,requestId:value.request.id,
+          authority:inputs.authority.value,principal,binding:capabilities?.binding,arguments:{proposal:value.id}};
+      }
+      if(fileProposal&&fileProposal.published!==true)pendingFile={id:fileProposal.id,authority:inputs.authority.value};
       selectedRecord=capture=extraction=sourcePreview=proposal=publication=transfer=sourcePage=proposalPage=fileSource=fileProposal=fileHistory=recordPage=null;
       resetNativeData();nextRecords.disabled=true;
-      for(const area of outputs)area.replaceChildren();
+      for(const area of outputs)if(area!==nativeRecoveryView)area.replaceChildren();
       for(const name of ['title','text','evidence','reason','reviewReason','nativePatch','agentInstruction','relationAddTarget','relationRemoveTarget'])inputs[name].value='';
       for(const name of ['relationAddType','relationRemoveType'])inputs[name].replaceChildren();inputs.confirmCommit.checked=false;
       resetFileRecord();
       if(inputs.fileDocument)inputs.fileDocument.value='';if(inputs.fileAsset)inputs.fileAsset.value='';
       if(inputs.fileDocument)inputs.fileDocument.parentElement.hidden=false;if(inputs.fileAsset)inputs.fileAsset.parentElement.hidden=true;
-      if(inputs.fileReason)inputs.fileReason.value='';if(inputs.fileProposalId)inputs.fileProposalId.value='';if(inputs.fileReviewReason)inputs.fileReviewReason.value='';
+      if(inputs.fileReason)inputs.fileReason.value='';if(inputs.fileProposalId)inputs.fileProposalId.value=(uncertain?.kind==='file'&&(uncertain.proposal||uncertain.requestId))||fileAttempt?.id||pendingFile?.id||'';if(inputs.fileReviewReason)inputs.fileReviewReason.value='';
       if(inputs.fileGroupDocument)inputs.fileGroupDocument.value='';if(inputs.fileGroupAsset)inputs.fileGroupAsset.value='';
       if(inputs.fileGroupDocument)inputs.fileGroupDocument.parentElement.hidden=false;if(inputs.fileGroupAsset)inputs.fileGroupAsset.parentElement.hidden=true;
-      if(inputs.fileGroupReason)inputs.fileGroupReason.value='';if(inputs.fileGroupProposalId)inputs.fileGroupProposalId.value='';
+      if(inputs.fileGroupReason)inputs.fileGroupReason.value='';if(inputs.fileGroupProposalId)inputs.fileGroupProposalId.value=(uncertain?.kind==='group'&&(uncertain.proposal||uncertain.requestId))||groupRequestId||'';
       inputs.acknowledgeLosses.checked=false;
       for(const button of [captureButton,extractButton,useText,proposeButton,publishButton,commitButton,downloadTransfer,nextSources,nextProposals,
         fileHistoryButton,fileProposeButton,fileReconcile,fileProposalInspect,fileReview,filePublish,groupPropose,groupReconcile,
         groupProposalInspect,groupReview,groupStatus,...Object.values(decisions)])button.disabled=true;
+      if(pendingFile)fileProposalInspect.disabled=!capabilities?.operations.includes('file.proposal-inspect');
+      if(fileAttempt)fileReconcile.disabled=!capabilities?.operations.includes('file.proposal-inspect');
+      if(groupRequestId){
+        groupReconcile.disabled=!capabilities?.operations.includes('file.group.proposal-inspect');
+        groupProposalInspect.disabled=!capabilities?.operations.includes('file.group.proposal-inspect');
+      }
+      renderNativePending();
     }
     function messageWithUncertainty(message){return uncertain?'An earlier operation may have completed. Inspect its state before retrying. '+message:message;}
     function interrupt(){
-      if(controller&&activeWrite)uncertain=true;
-      ++sequence;if(controller)controller.abort();controller=null;activeWrite=false;
+      if(controller&&activeWrite&&activeMutation)uncertain=activeMutation;
+      ++sequence;if(controller)controller.abort();controller=null;activeWrite=false;activeMutation=null;renderNativePending();
     }
     function invalidate(message) {
       interrupt();clearKnowledge();host.removeAttribute('aria-busy');status.textContent=messageWithUncertainty(message);
@@ -826,7 +913,7 @@
     async function post(request,signal,endpoint='/brain-operations/operate') {
       const response=await fetch(endpoint,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal,
         headers:{'content-type':'application/json'},body:JSON.stringify(request)});
-      if(!response.ok||!response.body||!(response.headers.get('content-type')||'').toLowerCase().startsWith('application/json')){const error=Error('Operation unavailable');error.status=response.status;throw error;}
+      if(!response.ok||!response.body||!(response.headers.get('content-type')||'').toLowerCase().startsWith('application/json')){const error=Error('Operation unavailable');error.status=response.status;error.definitive=[400,401,403,405,413,415].includes(response.status);throw error;}
       const reader=response.body.getReader(),parts=[];let size=0;
       try{for(;;){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>ceiling)throw Error('Response too large');parts.push(part.value);}}
       catch(error){await reader.cancel().catch(()=>{});throw error;}finally{reader.releaseLock();}
@@ -834,12 +921,27 @@
       return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
     }
     async function task(message,mayWrite,action) {
-      const current=++sequence;if(controller)controller.abort();controller=new AbortController();activeWrite=mayWrite;const active=controller;
+      if(controller&&activeWrite&&activeMutation)uncertain=activeMutation;
+      const current=++sequence;if(controller)controller.abort();controller=new AbortController();activeWrite=false;activeMutation=null;const active=controller;let dispatched=false;const retainedBefore={fileAttempt,groupRequestId,nativeAttempt};
       const timer=setTimeout(()=>active.abort(),80000);host.setAttribute('aria-busy','true');status.textContent=messageWithUncertainty(message);
       function ensureCurrent(){if(current!==sequence||document.hidden||active.signal.aborted)throw Error('Selection changed');}
       async function call(operation,arguments_,version=null) {
         if(operation!=='authority.inspect'&&(!capabilities||!capabilities.operations.includes(operation)))throw Error('This action is unavailable for this connection');
         const request={format:version?'knowledge-operation-request/'+version:operation==='record.patch-propose'&&Object.hasOwn(arguments_,'patch')?'knowledge-operation-request/v9':operation.startsWith('file.')?'knowledge-operation-request/v6':['source.list','proposal.list','collection.semantic-inspect'].includes(operation)?'knowledge-operation-request/v3':operation.startsWith('transfer.')?'knowledge-operation-request/v2':'knowledge-operation-request/v1',authority:inputs.authority.value,operation,arguments:arguments_};
+        const reads=new Set(['authority.inspect','record.get','record.history','collection.browse','collection.semantic-inspect','source.inspect','source.list','source.capture','source.extract','source.extraction-preview','proposal.inspect','proposal.list','proposal.reconcile','publication.preview','transfer.preview','transfer.download','file.inspect','file.history','file.proposal-inspect','file.group.inspect','file.group.proposal-inspect','file.group.status']);
+        const writing=mayWrite&&!reads.has(operation);
+        let mutation=null;
+        if(writing){
+          mutation={kind:operation.startsWith('file.group.')?'group':operation.startsWith('file.')?'file':['record.patch-propose','proposal.propose','proposal.review','proposal.dispose','proposal.commit'].includes(operation)?'native':'other',
+            operation,arguments:JSON.parse(JSON.stringify(arguments_)),authority:inputs.authority.value,principal,binding:capabilities?.binding,
+            record:arguments_.record||arguments_.request?.record,requestId:arguments_.requestId||arguments_.request?.id,proposal:arguments_.proposal};
+          if(uncertain&&(uncertain.operation!==operation||!same(uncertain.arguments,mutation.arguments)))throw Error('Reconcile the original operation before another write');
+          if(['record.patch-propose','proposal.propose'].includes(operation)){
+            if(nativeAttempt&&nativeAttempt.requestId!==mutation.requestId)throw Error('Settle the original native request before proposing another change');
+            nativeAttempt={...mutation,proposalId:nativeAttempt?.proposalId||null};
+          }
+          activeMutation=mutation;activeWrite=true;dispatched=true;renderNativePending();
+        }
         const report=await post(request,active.signal),native=await validate(report,request);
         ensureCurrent();
         if(expectedOwner&&(report.contract!==expectedOwner.binding||report.authorization.principal!==expectedOwner.principal))throw Error('Selected owning writer changed');
@@ -854,17 +956,55 @@
             new Set(advertised.operations).size!==advertised.operations.length)throw Error('Action discovery unavailable');
           capabilities=advertised;
         }
-        principal=report.authorization.principal;identity.textContent='Signed in as '+principal;if(native&&typeof native==='object')wires.set(native,report.nativeWire);return native;
+        principal=report.authorization.principal;identity.textContent='Signed in as '+principal;
+        if(writing){
+          if(uncertain?.operation===operation&&same(uncertain.arguments,mutation.arguments))uncertain=null;
+          if(nativeAttempt&&['record.patch-propose','proposal.propose'].includes(operation)&&typeof native?.proposal==='string'){
+            nativeAttempt.proposalId=native.proposal;inputs.proposal.value=native.proposal;
+            pendingNative={...nativeAttempt,arguments:{proposal:native.proposal}};
+          }
+          if(operation==='proposal.commit'){
+            if(nativeAttempt?.proposalId===arguments_.proposal)nativeAttempt=null;
+            if(pendingNative?.proposalId===arguments_.proposal)pendingNative=null;
+          }
+          if(['file.propose','file.propose-binary'].includes(operation)&&native?.id)pendingFile={id:native.id,authority:inputs.authority.value};
+          if(operation==='file.publish'&&pendingFile?.id===arguments_.proposal)pendingFile=null;
+          activeWrite=false;activeMutation=null;renderNativePending();
+        }
+        if(operation==='proposal.inspect')resolveNativeObservation(native);
+        if(operation==='file.proposal-inspect')pendingFile=native.published===true?null:{id:native.id,authority:inputs.authority.value};
+        if(operation==='file.proposal-inspect'||operation==='file.group.proposal-inspect')resolveFileObservation(native);
+        if(operation==='proposal.reconcile'&&native?.inspection){
+          const part=nativeObjectWires(report.nativeWire,{maxBytes:ceiling,maxNodes:65536,maxDepth:80}).inspection;
+          if(!part||part==='null')throw Error('Recovered proposal wire is unavailable');
+          wires.set(native.inspection,part);
+        }
+        if(native&&typeof native==='object')wires.set(native,report.nativeWire);return native;
       }
       try{await action(call,ensureCurrent,active.signal);if(current===sequence)status.textContent=messageWithUncertainty('Operation completed.');}
-      catch(error){if(current===sequence){if(mayWrite)uncertain=true;clearKnowledge();
+      catch(error){if(current===sequence){
+        if(activeMutation&&!error.definitive)uncertain=activeMutation;
+        if(!dispatched){fileAttempt=retainedBefore.fileAttempt;groupRequestId=retainedBefore.groupRequestId;nativeAttempt=retainedBefore.nativeAttempt;}
+        if(activeMutation&&error.definitive&&!uncertain){
+          if(nativeAttempt?.requestId===activeMutation.requestId)nativeAttempt=null;
+          if(activeMutation.kind==='file'&&fileAttempt?.id===activeMutation.requestId)fileAttempt=null;
+          if(activeMutation.kind==='group'&&groupRequestId===activeMutation.requestId)groupRequestId=null;
+        }
+        if(!mayWrite||dispatched)clearKnowledge();
         if(fileAttempt)fileReconcile.disabled=false;
         if(groupRequestId)groupReconcile.disabled=false;
+        renderNativePending();
+        if(nativeAttempt)show('review');
         status.textContent=mayWrite?
-        'Operation not confirmed. It may have completed. Inspect the current state before retrying.':messageWithUncertainty('Operation unavailable. Refresh the selection before continuing.');}}
-      finally{clearTimeout(timer);if(current===sequence){host.removeAttribute('aria-busy');controller=null;activeWrite=false;syncCapabilities();}}
+          (uncertain?'Operation not confirmed. It may have completed. Inspect the original request before retrying.':'Operation not confirmed. Inspect or correct the selection before continuing.'):
+          messageWithUncertainty('Operation unavailable. Refresh the selection before continuing.');
+      }}
+      finally{clearTimeout(timer);if(current===sequence){host.removeAttribute('aria-busy');controller=null;activeWrite=false;activeMutation=null;syncCapabilities();}}
+
     }
     const connect=button(settings,'connect','Connect',()=>{
+      if(pendingOwner()){inputs.authority.value=ownerAlias;status.textContent='Keep the current writer selected until pending work is settled.';renderNativePending();return;}
+      ownerAlias=inputs.authority.value;
       invalidate('Connecting…');groupRequestId=null;groupProposal=null;groupSnapshot=null;description=null;principal=null;capabilities=null;agentAvailable=false;capabilityView.hidden=true;capabilityView.replaceChildren();
       task('Loading authority…',false,async (call,ensureCurrent,signal)=>{
         description=await discoverAuthority(call,{nativeData:true});
@@ -896,7 +1036,7 @@
         groupInspect.disabled=!capabilities?.operations.includes('file.group.inspect');
       });
     },{ready:true});
-    inputs.authority.addEventListener('input',()=>{expectedOwner=null;fileAttempt=null;groupRequestId=null;groupProposal=null;groupSnapshot=null;invalidate('Authority changed. Connect again.');description=null;principal=null;capabilities=null;agentAvailable=false;capabilityView.hidden=true;capabilityView.replaceChildren();identity.textContent='';for(const control of [inspectSource,loadRecord,loadHistory,loadProposal,previewPublication,previewTransfer,listSources,listProposals,loadVocabulary,inspectFile,fileReconcile,groupInspect])control.disabled=true;syncCapabilities();});
+    inputs.authority.addEventListener('input',()=>{if(pendingOwner()){inputs.authority.value=ownerAlias;status.textContent='The original writer still owns pending work. Reconcile it before changing writers.';renderNativePending();return;}ownerAlias=inputs.authority.value;expectedOwner=null;fileAttempt=null;groupRequestId=null;groupProposal=null;groupSnapshot=null;invalidate('Authority changed. Connect again.');description=null;principal=null;capabilities=null;agentAvailable=false;capabilityView.hidden=true;capabilityView.replaceChildren();identity.textContent='';for(const control of [inspectSource,loadRecord,loadHistory,loadProposal,previewPublication,previewTransfer,listSources,listProposals,loadVocabulary,inspectFile,fileReconcile,groupInspect])control.disabled=true;syncCapabilities();});
     for(const name of ['source','record','collection','reviewCollection','proposal','consumer','transferPurpose','transferFormat'])inputs[name].addEventListener('input',()=>{
       interrupt();host.removeAttribute('aria-busy');
       if(name==='source'){capture=extraction=sourcePreview=null;sourceView.replaceChildren();for(const control of [captureButton,extractButton,useText])control.disabled=true;}
@@ -916,13 +1056,13 @@
     syncCapabilities();
     return {clear:()=>invalidate('Preview cleared.'),connect:()=>connect.click(),
       suspendOwner(){
-        if(controller||uncertain||fileAttempt||groupRequestId||proposal||fileProposal||groupProposal)return false;
+        if(pendingOwner())return false;
         invalidate('Owner selection changed. Connect to the current registered writer before continuing.');
         capabilities=null;principal=null;expectedOwner=null;syncCapabilities();return true;
       },
       selectAuthority(alias,binding,actor){
         if(typeof alias!=='string'||!alias.trim()||alias.length>2000||typeof binding!=='string'||!/^[a-f0-9]{64}$/.test(binding)||typeof actor!=='string'||!actor.trim()||actor.length>2000)throw Error('Invalid explicit writer hint');
-        if(controller||uncertain||fileAttempt||groupRequestId||proposal||fileProposal||groupProposal)return false;
+        if(pendingOwner())return false;
         inputs.authority.value=alias;inputs.authority.dispatchEvent(new Event('input'));
         expectedOwner={binding,principal:actor};connect.click();return true;
       }};

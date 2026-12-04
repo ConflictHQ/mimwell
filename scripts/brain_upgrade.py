@@ -6,7 +6,7 @@ from importlib.metadata import version
 import json
 from pathlib import Path
 
-from brain_recipes import Catalog, fingerprint
+from brain_recipes import Catalog, fingerprint, layer_file
 
 
 class UpgradeError(ValueError):
@@ -84,7 +84,7 @@ def observe(documents, root, reference, *, as_of):
             value = catalog.get(section, ref)
             declarations[domain][value["id"]] = _entry(value, version=value["version"])
     for layer in recipe["ontologyLayers"]:
-        path = "profiles/" + layer["id"] + ".json"
+        path = layer_file(root, layer["id"], layer["version"])
         # Catalog already checked local paths; retaining the raw profile catches
         # same-version edits that a composed semantic subset might not expose.
         value = json.loads((root / path).read_text())

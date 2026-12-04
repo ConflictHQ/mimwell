@@ -26,3 +26,7 @@
 # HTML entry points — always revalidate so deploys take effect immediately.
 /*.html
   Cache-Control: no-cache
+
+# Status route (#605): never cached, matching the container's response.
+/.well-known/mimwell.json
+  Cache-Control: private, no-store

@@ -23,6 +23,9 @@
 
   var COOKIE = 'kb_prefs';
   var root = document.documentElement;
+  // The worker marks a page whose portal supports one theme (theming.modes):
+  // the served theme stands, and there is no toggle.
+  var locked = root.hasAttribute('data-theme-locked');
 
   // Shared cookie prefs (theme + chat mode + future settings). Read returns the
   // parsed object; write merges one key and re-serializes so theme.js and
@@ -145,7 +148,7 @@
   loadBrandFonts();
 
   // Set the initial theme + text size as early as possible to avoid a flash.
-  apply(stored() || osPref());
+  if (!locked) apply(stored() || osPref());
   applyScale(storedScale());
 
   // Icons: sun (shown in dark mode → click for light), moon (shown in light).
@@ -210,7 +213,7 @@
                document.querySelector('header') ||
                document.body;
     host.appendChild(scaleBtn);
-    host.appendChild(btn);
+    if (!locked) host.appendChild(btn);
   }
 
   if (document.readyState === 'loading') {
@@ -224,7 +227,7 @@
   if (window.matchMedia) {
     var mq = window.matchMedia('(prefers-color-scheme: light)');
     var onChange = function (e) {
-      if (stored()) return;
+      if (locked || stored()) return;
       apply(e.matches ? 'light' : 'dark');
     };
     if (mq.addEventListener) mq.addEventListener('change', onChange);

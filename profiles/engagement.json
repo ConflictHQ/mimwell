@@ -190,7 +190,7 @@
    "description": "An activity event derived from a producer log; retention and refresh policy belong to its source. The default homepage feed is a rolling Git projection."
   },
   "organization": {
-   "description": "A register entry for an organization (client, partner, vendor, the owner itself): the scope-level entity table that lets two brains name the same company without merging their data. Stakeholders affiliate to it; equivalences across brains resolve to it. Authored and reviewed, never extracted."
+   "description": "A register entry for an organization (client, partner, vendor, the owner itself): the scope-level entity table that lets two knowledge wells name the same company without merging their data. Stakeholders affiliate to it; equivalences across wells resolve to it. Authored and reviewed, never extracted."
   }
  },
  "edgePatches": {
@@ -251,7 +251,7 @@
    ]
   }
  },
- "revision": "1.0.0",
+ "revision": "1.0.1",
  "generators": {
   "$comment": "What `make build` runs for a brain composing this layer (scripts/build_plan.py, #202). `make` lists build targets; `stage` orders them across layers (ties keep layer, then list, order); `artifacts` are the deterministic outputs the drift gate (GENERATED) compares. `brain` names the gen-brain.py adapters this layer's records feed.",
   "make": [

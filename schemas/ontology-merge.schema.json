@@ -1,0 +1,711 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ontology-merge.schema.json",
+  "title": "Native plan-bound merge readiness and authenticated outcomes",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/readiness"
+    },
+    {
+      "$ref": "#/$defs/result"
+    },
+    {
+      "$ref": "#/$defs/inspection"
+    }
+  ],
+  "$defs": {
+    "basis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "attemptId",
+        "proposalId",
+        "proposalSha256",
+        "policySha256",
+        "targetRef",
+        "targetCommit",
+        "branchRef",
+        "branchCommit",
+        "migrationPlanSha256",
+        "recipe",
+        "inputSha256",
+        "resultId",
+        "reportSha256"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-merge-basis/v1"
+        },
+        "proposalId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{16}$"
+        },
+        "proposalSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "policySha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "targetRef": {
+          "type": "string",
+          "pattern": "^(?:HEAD|refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199})$"
+        },
+        "targetCommit": {
+          "type": "string",
+          "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+        },
+        "branchRef": {
+          "type": "string",
+          "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
+        },
+        "branchCommit": {
+          "type": "string",
+          "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+        },
+        "migrationPlanSha256": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          ]
+        },
+        "recipe": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}@[0-9]+\\.[0-9]+\\.[0-9]+$"
+            }
+          ]
+        },
+        "inputSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "resultId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "reportSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "attemptId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$"
+        }
+      }
+    },
+    "readiness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "proposalId",
+        "status",
+        "reasons",
+        "gates",
+        "refs",
+        "checks",
+        "inputs",
+        "basis",
+        "observationToken"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-merge-readiness/v1"
+        },
+        "proposalId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{16}$"
+        },
+        "status": {
+          "enum": [
+            "ready",
+            "blocked",
+            "rebase-required"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "gates": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "review",
+            "checks",
+            "refs",
+            "workingTree",
+            "authority"
+          ],
+          "properties": {
+            "review": {
+              "enum": [
+                "approved",
+                "pending"
+              ]
+            },
+            "checks": {
+              "enum": [
+                "pass",
+                "blocked",
+                "not-run",
+                "unavailable"
+              ]
+            },
+            "refs": {
+              "enum": [
+                "current",
+                "stale"
+              ]
+            },
+            "workingTree": {
+              "enum": [
+                "clean",
+                "dirty"
+              ]
+            },
+            "authority": {
+              "enum": [
+                "not-adopted",
+                "available",
+                "busy",
+                "unavailable"
+              ]
+            }
+          }
+        },
+        "refs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "target",
+            "branch"
+          ],
+          "properties": {
+            "target": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ref",
+                "commit"
+              ],
+              "properties": {
+                "ref": {
+                  "type": "string",
+                  "pattern": "^(?:HEAD|refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199})$"
+                },
+                "commit": {
+                  "type": "string",
+                  "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                }
+              }
+            },
+            "branch": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ref",
+                "recorded",
+                "current"
+              ],
+              "properties": {
+                "ref": {
+                  "type": "string",
+                  "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
+                },
+                "recorded": {
+                  "type": "string",
+                  "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                },
+                "current": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "checks": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "ontology-merge-checks.schema.json"
+            }
+          ]
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "authority"
+          ],
+          "properties": {
+            "authority": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "binding",
+                    "selectionSha256",
+                    "files"
+                  ],
+                  "properties": {
+                    "binding": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "files": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "database",
+                        "wal"
+                      ],
+                      "properties": {
+                        "database": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "bytes",
+                            "sha256"
+                          ],
+                          "properties": {
+                            "bytes": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 268435456
+                            },
+                            "sha256": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            }
+                          }
+                        },
+                        "wal": {
+                          "anyOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "bytes",
+                                "sha256"
+                              ],
+                              "properties": {
+                                "bytes": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 268435456
+                                },
+                                "sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    "selectionSha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "binding",
+                    "status"
+                  ],
+                  "properties": {
+                    "binding": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "status": {
+                      "enum": [
+                        "unsupported",
+                        "unavailable"
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "basis": {
+          "$ref": "#/$defs/basis"
+        },
+        "observationToken": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400000
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "ready"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reasons": {
+                "maxItems": 0
+              },
+              "observationToken": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 400000
+              },
+              "gates": {
+                "properties": {
+                  "review": {
+                    "const": "approved"
+                  },
+                  "checks": {
+                    "const": "pass"
+                  },
+                  "refs": {
+                    "const": "current"
+                  },
+                  "workingTree": {
+                    "const": "clean"
+                  },
+                  "authority": {
+                    "enum": [
+                      "not-adopted",
+                      "available"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "observationToken": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "inspection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "resultId",
+        "status",
+        "result"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-merge-inspection/v1"
+        },
+        "resultId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "status": {
+          "enum": [
+            "recorded",
+            "not-recorded"
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/result"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "recorded"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "result": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "successfulResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "resultId",
+        "basis",
+        "completedBy",
+        "policySha256After",
+        "status",
+        "receiptSha256",
+        "receipt"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-merge-result/v1"
+        },
+        "resultId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "basis": {
+          "$ref": "#/$defs/basis"
+        },
+        "completedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "policySha256After": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "status": {
+          "enum": [
+            "committed",
+            "pending-commit"
+          ]
+        },
+        "receiptSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "receipt": {
+          "$ref": "knowledge-operation-v16.schema.json#/properties/native/oneOf/10"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "committed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "receipt": {
+                "required": [
+                  "commit"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "receipt": {
+                "not": {
+                  "required": [
+                    "commit"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "failedResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "resultId",
+        "basis",
+        "completedBy",
+        "policySha256After",
+        "status",
+        "failureSha256",
+        "failure"
+      ],
+      "properties": {
+        "format": {
+          "const": "ontology-merge-result/v1"
+        },
+        "resultId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "basis": {
+          "$ref": "#/$defs/basis"
+        },
+        "completedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "policySha256After": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "status": {
+          "const": "migration-failed"
+        },
+        "failureSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "failure": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "message",
+            "rollback"
+          ],
+          "properties": {
+            "code": {
+              "const": "authority-migration-failed"
+            },
+            "message": {
+              "const": "The authority migration failed. Native verification confirmed the merge was rolled back."
+            },
+            "rollback": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "format",
+                "targetRef",
+                "targetCommit",
+                "indexSha256",
+                "writtenFilesSha256",
+                "authorityFilesSha256",
+                "targetUnchanged",
+                "indexUnchanged",
+                "writtenFilesRestored",
+                "authorityRestored"
+              ],
+              "properties": {
+                "format": {
+                  "const": "ontology-merge-rollback/v1"
+                },
+                "targetRef": {
+                  "type": "string",
+                  "pattern": "^(?:HEAD|refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199})$"
+                },
+                "targetCommit": {
+                  "type": "string",
+                  "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                },
+                "indexSha256": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  ]
+                },
+                "writtenFilesSha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "authorityFilesSha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "targetUnchanged": {
+                  "const": true
+                },
+                "indexUnchanged": {
+                  "const": true
+                },
+                "writtenFilesRestored": {
+                  "const": true
+                },
+                "authorityRestored": {
+                  "const": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "result": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/successfulResult"
+        },
+        {
+          "$ref": "#/$defs/failedResult"
+        }
+      ]
+    }
+  }
+}

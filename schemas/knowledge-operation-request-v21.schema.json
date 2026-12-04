@@ -1,0 +1,543 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "authority",
+    "operation",
+    "arguments"
+  ],
+  "properties": {
+    "format": {
+      "const": "knowledge-operation-request/v21"
+    },
+    "authority": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "operation": {
+      "enum": [
+        "ontology.branch.list",
+        "ontology.branch.create",
+        "ontology.branch.inspect",
+        "ontology.source.inspect",
+        "ontology.source.prepare",
+        "ontology.source.save",
+        "ontology.source.save-new",
+        "ontology.source.recover",
+        "ontology.proposal.create",
+        "ontology.branch.records",
+        "ontology.proposal.comment",
+        "ontology.branch.rebase.status",
+        "ontology.branch.rebase.apply"
+      ]
+    },
+    "arguments": {
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/knowledge-operation-request/v21",
+  "title": "Create or inspect native main-based ontology branch workspaces",
+  "oneOf": [
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.proposal.comment"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "proposal",
+            "expectedProposalSha256",
+            "task",
+            "action",
+            "thread",
+            "text"
+          ],
+          "properties": {
+            "proposal": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{16}$"
+            },
+            "expectedProposalSha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "task": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "action": {
+              "enum": [
+                "start",
+                "reply",
+                "resolve",
+                "reopen"
+              ]
+            },
+            "thread": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{32}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 2000
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.branch.records"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "branch",
+            "expectedMainCommit",
+            "expectedBranchCommit",
+            "expectedPolicySha256",
+            "collection",
+            "limit",
+            "cursor"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
+            },
+            "expectedMainCommit": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}$"
+            },
+            "expectedBranchCommit": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}$"
+            },
+            "expectedPolicySha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "collection": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 25
+            },
+            "cursor": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "basisSha256",
+                    "after",
+                    "asOf"
+                  ],
+                  "properties": {
+                    "basisSha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "after": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2000
+                    },
+                    "asOf": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.branch.list"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "limit",
+            "cursor"
+          ],
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "cursor": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+                  "maxLength": 211
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.branch.create"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "branch",
+            "expectedMainCommit",
+            "title",
+            "description"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+              "maxLength": 211
+            },
+            "expectedMainCommit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 2000
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.branch.inspect"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "branch"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+              "maxLength": 211
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.source.inspect"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "branch"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+              "maxLength": 211
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.source.prepare"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "branch",
+            "layer",
+            "intentWire",
+            "nextRevision"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+              "maxLength": 211
+            },
+            "layer": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+            },
+            "intentWire": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 131072
+            },
+            "nextRevision": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.source.save"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "draft",
+            "expectedDraftSha256"
+          ],
+          "properties": {
+            "draft": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "expectedDraftSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.source.save-new"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "draft",
+            "expectedDraftSha256",
+            "branch",
+            "title",
+            "description"
+          ],
+          "properties": {
+            "draft": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "expectedDraftSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "branch": {
+              "type": "string",
+              "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+              "maxLength": 211
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 2000
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.source.recover"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "draft",
+            "expectedDraftSha256"
+          ],
+          "properties": {
+            "draft": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "expectedDraftSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.proposal.create"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "branch",
+            "expectedMainCommit",
+            "expectedBranchCommit",
+            "expectedPolicySha256"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+              "maxLength": 211
+            },
+            "expectedMainCommit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "expectedBranchCommit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "expectedPolicySha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.branch.rebase.status"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "branch"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+              "maxLength": 211
+            }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "operation": {
+          "const": "ontology.branch.rebase.apply"
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "branch",
+            "expectedMainCommit",
+            "expectedBranchCommit",
+            "expectedPolicySha256",
+            "expectedReportSha256",
+            "resolutionsWire"
+          ],
+          "properties": {
+            "branch": {
+              "type": "string",
+              "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+              "maxLength": 211
+            },
+            "expectedMainCommit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "expectedBranchCommit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "expectedPolicySha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "expectedReportSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "resolutionsWire": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "maxLength": 262144
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

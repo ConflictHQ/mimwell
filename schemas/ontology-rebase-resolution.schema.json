@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ontology-rebase-resolution.schema.json",
+  "title": "Ontology rebase resolution (#573)",
+  "description": "The answer to the conflicts scripts/ontology-rebase.py reports, one choice per conflicting resource id (for example kind:foo or edge:acme_uses). use-main drops the branch's change, keep-branch keeps it (refused where it would undo a deprecation main made), custom replaces the resource with the given value.",
+  "type": "object",
+  "required": ["format", "resolutions"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "ontology-rebase-resolution/v1" },
+    "resolutions": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          { "enum": ["use-main", "keep-branch"] },
+          {
+            "type": "object",
+            "required": ["custom"],
+            "additionalProperties": false,
+            "properties": { "custom": { "type": "object" } }
+          }
+        ]
+      }
+    }
+  }
+}

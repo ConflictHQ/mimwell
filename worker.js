@@ -7,13 +7,14 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { settings as config } from "./config.js";
-import { makeAccess, accessEmail, normalizePath, nodePaths } from "./access.js";
+import { makeAccess, accessEmail, normalizePath, nodePaths, isVaultPath, isVaultNode, accessDenial, markingDeclarations, redactNode, redactionEntry, workerPrincipal, modelSendDecision, modelSendEntry } from "./access.js";
 
 // Identity-aware read scoping (#53). Built ONCE from client.config.json's
-// optional `access` block. With no such block ACCESS.present is false, every
-// branch guarded by it below is skipped, and the portal behaves exactly as it
-// always has: same responses, same headers, same cost. See access.js for the
-// config shape and the fail-closed rules.
+// `access` block. A well is closed by default (#637): with no such block the
+// gate is in lockdown and every reader is denied. A well says it is open with
+// `"access": {"open": true}`; then ACCESS.present is false, every branch guarded
+// by it below is skipped, and each response is served unscoped, with the same
+// headers and cost. See access.js for the config shape and the fail-closed rules.
 const ACCESS = makeAccess(config.access);
 
 // A lockdown is a config bug, and a silently locked-down portal is a confusing
@@ -42,6 +43,8 @@ if (MODEL_CONFIG_ERROR) console.error(`assistant config: ${MODEL_CONFIG_ERROR}`)
 // True when the configured provider's key is present and the config is usable.
 const modelAvailable = (env) => !MODEL_CONFIG_ERROR && Boolean(env && env[PROVIDER_KEY[PROVIDER]]);
 const MAX_AGENT_TURNS = config.assistant.maxAgentTurns;
+// Asked on the last allowed turn, which offers no tool calls.
+const FINAL_TURN_NOTE = "This is the last turn: no more tool calls. Answer now from what you have already read, and say plainly what you could not check.";
 const MAX_DOC_CHARS = config.assistant.maxDocChars; // ~75k tokens per doc — the model has a 1M input window
 
 // Per-REQUEST tool-output context budget (#62). maxDocChars caps ONE document;
@@ -67,6 +70,10 @@ const PARTIAL_NOTE =
 // non-empty array of top-level directories, read_doc may only reach paths inside
 // them; absent (the default) any non-dot path with a supported extension inside
 // the served bundle is readable. Config-driven, so no engagement layout is baked in.
+// Chat scopes (assistant.scopes): named groups of search tools the reader can
+// narrow a conversation to. Tools in no scope (read_doc, navigate) stay available.
+const SCOPES = Array.isArray(config.assistant.scopes) ? config.assistant.scopes : [];
+
 const DOC_ROOTS = Array.isArray(config.assistant.docRoots)
   ? config.assistant.docRoots.map((r) => String(r).replace(/^\/+|\/+$/g, "")).filter(Boolean)
   : [];
@@ -79,6 +86,19 @@ const DOC_EXT = /\.(md|json|txt|py|js|toml|html|css)$/i;
 // this). theming.default is the engagement's preferred mode; absent -> "dark".
 const DEFAULT_THEME =
   (config.theming && config.theming.default === "light") ? "light" : "dark";
+// theming.modes: the modes this portal's pages support (both by default). A
+// single mode pins every page to it: the reader's cookie and OS preference do
+// not apply, and theme.js offers no toggle.
+const LOCKED_THEME = config.theming && Array.isArray(config.theming.modes) &&
+  config.theming.modes.length === 1 ? config.theming.modes[0] : null;
+// branding.stylesheet: an engagement-owned stylesheet appended to every page's
+// <head>, after the page's own styles, so engagement chrome applies to engine
+// pages without forking them. Same-origin paths only.
+export function brandStylesheet(branding) {
+  const href = branding && branding.stylesheet;
+  return typeof href === "string" && /^\/(?![\/\\])[^"<>\s]*\.css$/.test(href) ? href : null;
+}
+const BRAND_STYLESHEET = brandStylesheet(config.branding);
 
 // Agent-query observability (#30). Capture what the agent is asked and whether
 // it could answer, so gaps in the knowledge base surface and get filled. Gated
@@ -138,7 +158,7 @@ function authoringRepo(env) {
 // The set of source artifacts the editor agent may mutate (#38 audit clarification:
 // writes target SOURCES, then regen — the brain envelope itself is read-only). It
 // derives from the ontology, never a parallel list: a kind is editable only when
-// its artifact schema declares x-mimwell.editable (or legacy x-conflict.editable), it has a records collection,
+// its artifact schema declares x-mimwell.editable, it has a records collection,
 // and its mutability tier is not `anchor`. Read per request from the compiled
 // app/kinds.json (scripts/gen-kinds.py), so an anchor kind is structurally absent
 // from the editor prompt, the tool schemas and the commit allowlist. Each entry
@@ -278,7 +298,7 @@ async function searchCorpusD1(db, query, email, gate, pack) {
       .bind(...patterns, gate.isOwner(who) ? 1 : 0, who, who.split("@")[0], 60).all();
     for (const r of (res && res.results) || []) {
       const path = String(r.path || "");
-      if (!path || !allow(path)) continue;
+      if (!path || isVaultPath(path) || !allow(path)) continue;
       const current = deployed.docs.get(path);
       if (!current) {
         contentStale = true; // deleted since indexing: never served
@@ -369,6 +389,13 @@ function themeFromCookie(request) {
     }
   }
   return null;
+}
+
+// The theme a page is served with: the pinned mode when theming.modes names one,
+// else the reader's cookie choice (null leaves it to the no-flash script).
+export function pageTheme(request) {
+  if (LOCKED_THEME) return { theme: LOCKED_THEME, locked: true };
+  return { theme: themeFromCookie(request), locked: false };
 }
 
 // First-visit no-flash fallback: with no cookie yet, resolve the OS preference
@@ -653,6 +680,54 @@ const defaultModelClient = PROVIDER === "openai"
   : (env) => new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
 let modelClientFactory = defaultModelClient;
 
+// Model clearance (#597). The chat assistant's model has a clearance ceiling, the
+// `clearance` of config.models[<assistant.model>] (the same block scripts/
+// model_clearance.py reads), `internal` when the well does not configure one. Before
+// each send the reader's clearance, the upper bound of what the read tools put in
+// the messages, is checked against it: above the ceiling nothing is sent. Every
+// decision leaves one audit line in the capabilities.audit_entry() shape; the
+// messages themselves are never logged.
+const MODEL_ID = MODEL || PROVIDER;
+const MODEL_STEP = "portal-chat";
+const DEFAULT_MODEL_CEILING = "internal";
+const configuredModel = config.models && typeof config.models === "object" && Object.hasOwn(config.models, MODEL_ID)
+  ? config.models[MODEL_ID] : null;
+const CHAT_MODELS = { [MODEL_ID]: { clearance: configuredModel ? configuredModel.clearance : DEFAULT_MODEL_CEILING } };
+const textSize = (c) => (typeof c === "string" ? c.length
+  : Array.isArray(c) ? c.reduce((n, b) => n + textSize(b && typeof b === "object" ? (b.text ?? b.content ?? "") : b), 0) : 0);
+
+// A refused send is its own error class so a caller can say so honestly instead of
+// reporting a model outage.
+class ModelSendRefused extends Error {}
+const refusedSend = (err) => err instanceof ModelSendRefused;
+
+// Throws when the send is above the ceiling, after auditing it. Every model-assisted
+// step (chat, the drafting helpers, the edit agent) sends through here, with its own
+// `step` name in the audit line.
+function guardModelSend(messages, email, gate, now = new Date(), step = MODEL_STEP) {
+  const level = gate && typeof gate.clearanceFor === "function" ? gate.clearanceFor(email) : "public";
+  const decision = modelSendDecision(CHAT_MODELS, MODEL_ID, level);
+  const entry = modelSendEntry(decision, MODEL_ID, step, workerPrincipal(email, gate), now,
+    messages.reduce((n, m) => n + textSize(m.content), 0));
+  console.warn(JSON.stringify(entry));
+  if (!decision.allowed) throw new ModelSendRefused(`model send refused: ${decision.reason}; nothing was sent`);
+}
+
+// The model client for one request's step: every `messages.stream` call is cleared
+// and audited first, so a helper that sends several times is checked each time.
+function guardedModelClient(env, email, gate, step) {
+  const client = modelClientFactory(env);
+  return {
+    messages: {
+      stream(params, options) {
+        guardModelSend(Array.isArray(params && params.messages) ? params.messages : [], email, gate, new Date(), step);
+        return client.messages.stream(params, options);
+      },
+    },
+  };
+}
+
+
 // Inject a model client factory (env) => client, where `client` exposes
 // `messages.stream(params)` returning `{ finalMessage(): Promise<Message> }`.
 // Pass nothing (or null) to restore the real SDK client. Test-only seam; nothing
@@ -693,7 +768,8 @@ async function cachedAsset(cache, env, path, shape, empty) {
 const packCache = new WeakMap();
 async function loadPack(env) {
   return cachedAsset(packCache, env, "app/knowledge-pack.json",
-    (data) => (Array.isArray(data && data.items) ? data.items.filter((i) => i && typeof i === "object") : []), []);
+    (data) => (Array.isArray(data && data.items)
+      ? data.items.filter((i) => i && typeof i === "object" && !isVaultPath(i.path)) : []), []);
 }
 
 function searchKnowledge(pack, query) {
@@ -728,9 +804,13 @@ function searchKnowledge(pack, query) {
 // Normalize either graph shape into {nodes, edges}. Malformed members are
 // dropped rather than crashing the tool (#62).
 function asGraph(data) {
+  // A vault object is never a record the tools can read (#775); its edges go with it.
+  const nodes = Array.isArray(data && data.nodes) ? data.nodes.filter((n) => n && typeof n === "object") : [];
+  const vault = new Set(nodes.filter(isVaultNode).map((n) => n.id));
   return {
-    nodes: Array.isArray(data && data.nodes) ? data.nodes.filter((n) => n && typeof n === "object") : [],
-    edges: Array.isArray(data && data.edges) ? data.edges.filter((e) => e && typeof e === "object") : [],
+    nodes: nodes.filter((n) => !isVaultNode(n)),
+    edges: Array.isArray(data && data.edges)
+      ? data.edges.filter((e) => e && typeof e === "object" && !vault.has(e.source) && !vault.has(e.target)) : [],
   };
 }
 
@@ -749,6 +829,57 @@ async function loadBrainGraph(env) {
   return cachedAsset(brainGraphCache, env, "app/brain.json", asGraph, {nodes: [], edges: []});
 }
 
+// Markings (#588): the Worker's read tools cut every record to the reader's clearance
+// (gate.clearanceFor) with the same rules the MCP server applies (access.js
+// redactNode, scripts/markings.py). The declarations come from brain-schema.json:
+// absent (404) declares nothing, but an unreadable or malformed schema refuses the
+// read, never serves the records unredacted. A record's own `marking` applies with
+// or without a schema.
+const markingDeclCache = new WeakMap();
+async function loadMarkingDecls(env) {
+  const binding = env?.ASSETS;
+  const keyed = binding && ["object", "function"].includes(typeof binding);
+  if (keyed && markingDeclCache.has(binding)) return markingDeclCache.get(binding);
+  const resp = await env.ASSETS.fetch("https://portal/brain-schema.json");
+  let decls;
+  if (resp && resp.status === 404) decls = new Map();
+  else if (resp && resp.ok) decls = markingDeclarations(await resp.json());
+  else throw new Error("markings: the schema cannot be read");
+  if (keyed) markingDeclCache.set(binding, decls);
+  return decls;
+}
+
+const sortedLine = (entry) => JSON.stringify(Object.fromEntries(
+  Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : 1))));
+
+// The D1 edge store returns rows the Worker cannot cut by property, so a well that
+// declares markings does not serve them from it (fail closed).
+async function refuseMarkedD1(env) {
+  if ((await loadMarkingDecls(env)).size) throw new Error("the edge store cannot apply this well's markings");
+}
+
+// `graph` with every node cut to the reader's clearance. Scoring and display see only
+// the cut nodes; `onShown(node)` (searchGraph) writes the audit line for each record
+// that is actually served and lost properties, one JSON line as the engine's
+// redaction entries.
+async function markedGraph(env, graph, email, gate) {
+  const decls = await loadMarkingDecls(env);
+  const level = typeof gate.clearanceFor === "function" ? gate.clearanceFor(email) : "public";
+  const originals = new Map();
+  const nodes = graph.nodes.map((node) => {
+    const cut = redactNode(node, decls, level);
+    if (cut !== node) originals.set(cut, node);
+    return cut;
+  });
+  const principal = workerPrincipal(email, gate);
+  const onShown = (cut) => {
+    const node = originals.get(cut);
+    const entry = node && redactionEntry(node, cut, level, { surface: "worker", principal, now: new Date() });
+    if (entry) console.warn(sortedLine(entry));
+  };
+  return { graph: { ...graph, nodes }, onShown };
+}
+
 // Shape-agnostic accessors: the extracted KG uses name/type on nodes and
 // source/target/type on edges; the compiled brain uses title/kind and
 // source/target/rel. One search covers both.
@@ -756,7 +887,7 @@ const nodeLabel = (n) => String(n.name || n.title || n.id || "");
 const nodeKind = (n) => String(n.type || n.kind || "entity");
 const edgeRel = (e) => String(e.type || e.rel || "related_to");
 
-function searchGraph(graph, query) {
+function searchGraph(graph, query, onShown = null) {
   const q = String(query || "").toLowerCase();
   const terms = q.split(/[^a-z0-9]+/).filter((t) => t.length > 1);
   const hits = graph.nodes
@@ -774,6 +905,7 @@ function searchGraph(graph, query) {
   if (!hits.length) return "No matching entities. Try a different name or keyword.";
   const out = [];
   for (const { n } of hits) {
+    if (onShown) onShown(n);
     const id = n.id;
     const rels = graph.edges
       .filter((e) => e.source === id || e.target === id)
@@ -803,8 +935,8 @@ function searchGraph(graph, query) {
 // as the JSON searchKnowledge so the agent sees one stable contract.
 //
 // `allow` is the per-request read predicate (#53). It defaults to permit-all, so
-// with no access config this function issues the same query and returns the same
-// string it always did.
+// with an open well (`access.open`) this function issues the same query and returns
+// the same string it always did.
 async function searchKnowledgeD1(db, query, allow = () => true, allowNode = () => true) {
   const q = String(query || "").trim().toLowerCase();
   if (!q) return "No matches. Try different keywords.";
@@ -820,7 +952,7 @@ async function searchKnowledgeD1(db, query, allow = () => true, allowNode = () =
     } catch {
       continue; // an unparseable row is not something to render, or to leak
     }
-    if (!nodePaths(n).every(allow) || !allowNode(n)) continue;
+    if (isVaultNode(n) || !nodePaths(n).every(allow) || !allowNode(n)) continue;
     const summary = (n.text || "").replace(/\s+/g, " ").slice(0, 200);
     const path = (n.source && n.source.path) || n.source || n.id;
     lines.push(`${path}\n  ${n.title || n.id} — ${summary}`);
@@ -837,7 +969,9 @@ async function searchKnowledgeD1(db, query, allow = () => true, allowNode = () =
 // exactly as the JSON path does. Neighbor NAMES are entity labels, not paths, so
 // an engagement whose entity names are themselves sensitive puts search_graph in
 // access.restricted_tools; that is what the tool gate is for.
-export async function searchGraphD1(db, query, allow = () => true, allowNode = () => true) {
+// `cut(node)` (#588) is the reader's clearance cut: a record's own marking applies here
+// with or without a schema, so the matched record is cut before its label is printed.
+export async function searchGraphD1(db, query, allow = () => true, allowNode = () => true, cut = (node) => node) {
   const q = String(query || "").trim().toLowerCase();
   if (!q) return "No matching entities. Try a different name or keyword.";
   const pattern = "%" + likeEscape(q) + "%";
@@ -852,7 +986,8 @@ export async function searchGraphD1(db, query, allow = () => true, allowNode = (
     } catch {
       continue;
     }
-    if (!nodePaths(n).every(allow) || !allowNode(n)) continue;
+    if (isVaultNode(n) || !nodePaths(n).every(allow) || !allowNode(n)) continue;
+    const shown = cut(n);
     const [outRes, inRes] = await Promise.all([
       db.prepare(D1_SQL.neighborsOut).bind(n.id).all(),
       db.prepare(D1_SQL.neighborsIn).bind(n.id).all(),
@@ -862,7 +997,7 @@ export async function searchGraphD1(db, query, allow = () => true, allowNode = (
       try {
         const edge = JSON.parse(r.edge_json);
         const neighbor = JSON.parse(r.node_json);
-        return nodePaths(neighbor).every(allow) && allowNode(neighbor) && nodePaths({ evidence: edge.evidence }).every(allow);
+        return !isVaultNode(neighbor) && nodePaths(neighbor).every(allow) && allowNode(neighbor) && nodePaths({ evidence: edge.evidence }).every(allow);
       } catch {
         return false;
       }
@@ -870,7 +1005,7 @@ export async function searchGraphD1(db, query, allow = () => true, allowNode = (
     for (const r of ((outRes && outRes.results) || []).filter(permitted).slice(0, 30)) rels.push(`  -> ${r.type} -> ${r.nb}`);
     for (const r of ((inRes && inRes.results) || []).filter(permitted).slice(0, 30)) rels.push(`  <- ${r.type} <- ${r.nb}`);
     out.push(
-      `${n.title || n.id} (${n.kind || "entity"})\n` +
+      `${shown.title || shown.id} (${shown.kind || "entity"})\n` +
         (rels.length ? rels.join("\n") : "  (no relationships recorded)"),
     );
   }
@@ -927,7 +1062,7 @@ async function readDoc(env, path, email = "", gate = ACCESS) {
   // fetched, so no spelling of the path can reach a document the check refused.
   // Fail closed: an access-controlled document is invisible to everyone outside
   // its owners, whatever path the model asks for.
-  if (!gate.canRead(clean, email))
+  if (isVaultPath(clean) || !gate.canRead(clean, email))
     return "Error: that document is access-controlled and not available to this user.";
   let resp;
   try {
@@ -941,6 +1076,12 @@ async function readDoc(env, path, email = "", gate = ACCESS) {
   }
   if (!resp || !resp.ok) return `Error: ${clean} not found (${resp ? resp.status : "no response"}).`;
   const text = await resp.text();
+  if (clean.toLowerCase().endsWith(".json") && text.length <= 65536) {
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { parsed = null; }
+    // A vault object under any name is ciphertext and is not served (#775).
+    if (isVaultNode(parsed)) return "Error: that document is access-controlled and not available to this user.";
+  }
   return text.length > MAX_DOC_CHARS
     ? text.slice(0, MAX_DOC_CHARS) + `\n\n[truncated — ${text.length} chars total]`
     : text;
@@ -1100,10 +1241,10 @@ async function federatedGraph(env, email, query, gate = ACCESS) {
 // Every failure is caught here so a single broken tool degrades to a message the
 // model can work around instead of failing the request (#62).
 // `email` is the Cloudflare Access identity (#53), "" when unauthenticated or
-// when the portal has no access config. Every branch that can surface a document
+// when the well is open (`access.open`). Every branch that can surface a document
 // path or body is scoped through it; with the gate disabled `scope` permits
 // everything and each call is the one it always was.
-async function runToolCall(env, pack, block, email = "", gate = ACCESS, federationEmail = email) {
+async function runToolCall(env, pack, block, email = "", gate = ACCESS, federationEmail = email, instance = null) {
   const input = (block && block.input) || {};
   const scoped = gate.enabled;
   const allow = scoped ? gate.allowFor(email) : null;
@@ -1111,7 +1252,12 @@ async function runToolCall(env, pack, block, email = "", gate = ACCESS, federati
     // Whole-tool gate: output that is aggregate or entity-led cannot be
     // path-redacted, so an engagement may withhold such a tool from non-owners.
     if (scoped && !gate.toolAllowed(block.name, email)) {
-      return { text: `Error: ${block.name} is not available to this user. Answer from the other tools.` };
+      // A real tool also names the capability it needed and leaves one audit line
+      // (scripts/capabilities.py audit_entry shape). The decision is the gate's.
+      const denial = accessDenial(block.name, email, gate);
+      if (denial) console.warn(JSON.stringify(Object.fromEntries(
+        Object.entries({ event: "access-denied", ...denial.entry }).sort(([a], [b]) => (a < b ? -1 : 1)))));
+      return { text: `Error: ${block.name} is not available to this user${denial ? ` (denied: ${denial.capability})` : ""}. Answer from the other tools.` };
     }
     if (block.name === "search_knowledge") {
       if (federationConfigured(env)) return { text: await federatedSearch(env, federationEmail, input.query || "", gate) };
@@ -1123,6 +1269,7 @@ async function runToolCall(env, pack, block, email = "", gate = ACCESS, federati
       }
       // D1 edge store (#37) when on; else the JSON-in-memory pack (default).
       if (BRAIN_D1 && env.DB) {
+        await refuseMarkedD1(env);
         const text = await searchKnowledgeD1(env.DB, input.query || "", allow || undefined,
           gate.nodeAllowed ? (node) => gate.nodeAllowed(node, email) : undefined);
         return { text: scoped ? gate.redactSearch(text, email) : text };
@@ -1139,17 +1286,29 @@ async function runToolCall(env, pack, block, email = "", gate = ACCESS, federati
     }
     if (block.name === "search_graph") {
       if (federationConfigured(env)) return { text: await federatedGraph(env, federationEmail, input.query || "", gate) };
-      if (BRAIN_D1 && env.DB) return { text: await searchGraphD1(env.DB, input.query || "", allow || undefined,
-        gate.nodeAllowed ? (node) => gate.nodeAllowed(node, email) : undefined) };
+      if (BRAIN_D1 && env.DB) {
+        await refuseMarkedD1(env);
+        const decls = await loadMarkingDecls(env);
+        const level = typeof gate.clearanceFor === "function" ? gate.clearanceFor(email) : "public";
+        return { text: await searchGraphD1(env.DB, input.query || "", allow || undefined,
+          gate.nodeAllowed ? (node) => gate.nodeAllowed(node, email) : undefined,
+          (node) => redactNode(node, decls, level)) };
+      }
       // Nodes sourced from a restricted document are dropped, and every edge
       // that then dangles goes with them — an edge naming a restricted document
       // reveals it just as surely as serving it.
       const graph = scoped ? gate.filterGraph(await loadGraph(env), email) : await loadGraph(env);
-      if (graph.nodes.length) return { text: searchGraph(graph, input.query || "") };
+      if (graph.nodes.length) {
+        const marked = await markedGraph(env, graph, email, gate);
+        return { text: searchGraph(marked.graph, input.query || "", marked.onShown) };
+      }
       // Semantic KG empty (no discovery material processed yet, or the artifact
       // is unreadable): fall back to the compiled brain, which is also a graph.
       const brain = scoped ? gate.filterGraph(await loadBrainGraph(env), email) : await loadBrainGraph(env);
-      if (brain.nodes.length) return { text: searchGraph(brain, input.query || "") };
+      if (brain.nodes.length) {
+        const marked = await markedGraph(env, brain, email, gate);
+        return { text: searchGraph(marked.graph, input.query || "", marked.onShown) };
+      }
       return { text: "The knowledge graph is unavailable or empty. Use search_knowledge and read_doc instead." };
     }
     if (block.name === "code_context") {
@@ -1198,6 +1357,15 @@ async function runToolCall(env, pack, block, email = "", gate = ACCESS, federati
         action: { url: u, label: String(input.label || "Open") },
       };
     }
+    const local = instance && instance.get(block.name);
+    if (local) {
+      const out = await local.run(input, { env, email, reads: readsFor(env, email, gate) });
+      const text = typeof out === "string" ? out : String((out && out.text) || "");
+      // A claimed source is listed only when this reader may open it.
+      const claimed = out && typeof out.source === "string" ? safeDocPath(out.source) : null;
+      const source = claimed && (!scoped || gate.canRead("/" + claimed, email)) ? claimed : null;
+      return { text, source, link: out && out.source && typeof out.source === "object" ? externalSource(out.source) : null };
+    }
     return { text: `Unknown tool: ${block.name}` };
   } catch (err) {
     return {
@@ -1206,29 +1374,135 @@ async function runToolCall(env, pack, block, email = "", gate = ACCESS, federati
   }
 }
 
-async function handleChat(request, env, ctx, gate = ACCESS) {
+// A record outside the portal an instance tool read, such as a ticket: an https
+// link and a title. Anything else is not listed.
+function externalSource(source) {
+  const url = typeof source.url === "string" ? source.url.trim() : "";
+  if (!/^https:\/\/[^\s"<>]+$/.test(url)) return null;
+  const title = typeof source.title === "string" && source.title.trim() ? source.title.trim().slice(0, 200) : url;
+  return { url, title };
+}
+
+// Request-bound read access for extension routes and instance tools: the
+// built-in read tools under this reader's permissions. Identity comes from the
+// request, never from tool arguments.
+function readsFor(env, email, access) {
+  return Object.freeze({
+    allows: (name) => access.toolAllowed(name, email),
+    call: async (name, input = {}) => {
+      if (!TOOLS.some((tool) => tool.name === name)) return "Error: unknown read tool";
+      const result = await runToolCall(env, await loadPack(env), {name, input}, email, access);
+      return result.text;
+    },
+  });
+}
+
+async function handleChat(request, env, ctx, gate = ACCESS, instance = null) {
+  const { status, payload } = await runChat(request, env, ctx, gate, null, null, instance);
+  return json(payload, status);
+}
+
+// Streaming chat (SSE). Same agent loop as handleChat; `emit` reports progress
+// while it runs. Events: status {text}, token {t} (coalesced text deltas), turn
+// {} (the text streamed so far was working narration before tool calls, not the
+// answer), final {reply, actions, sources[, partial]}, error {error, status},
+// ping {} every 15s, done {}. A client disconnect aborts the model call so an
+// abandoned question stops spending tokens.
+const TOKEN_FLUSH_MS = 40;
+const TOKEN_FLUSH_CHARS = 512;
+function chatStream(request, env, ctx, gate = ACCESS, instance = null) {
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const encoder = new TextEncoder();
+  const abort = new AbortController();
+  let open = true;
+  const write = (event, data) => {
+    if (!open) return;
+    writer.write(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+      .catch(() => { open = false; abort.abort(); });
+  };
+  let pending = "";
+  let timer = null;
+  const flush = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (pending) { const t = pending; pending = ""; write("token", { t }); }
+  };
+  const emit = (event, data) => {
+    if (event !== "token") { flush(); write(event, data); return; }
+    pending += data.t;
+    if (pending.length >= TOKEN_FLUSH_CHARS) flush();
+    else if (!timer) timer = setTimeout(flush, TOKEN_FLUSH_MS);
+  };
+  if (request.signal && typeof request.signal.addEventListener === "function") {
+    request.signal.addEventListener("abort", () => abort.abort());
+  }
+  const ping = setInterval(() => write("ping", {}), 15000);
+  ctx.waitUntil((async () => {
+    try {
+      const { status, payload } = await runChat(request, env, ctx, gate, emit, abort.signal, instance);
+      if (status === 200) emit("final", payload);
+      else emit("error", { error: payload.error, status });
+    } catch {
+      emit("error", { error: "chat failed", status: 500 });
+    } finally {
+      clearInterval(ping);
+      emit("done", {});
+      open = false;
+      await writer.close().catch(() => {});
+    }
+  })());
+  return new Response(readable, {
+    headers: {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      "x-accel-buffering": "no",
+    },
+  });
+}
+
+// Progress line for a tool call. Search terms come from the question; document
+// paths are not shown, only how many are being read.
+function toolStatus(blocks) {
+  const reads = blocks.filter((b) => b.name === "read_doc").length;
+  const search = blocks.find((b) => b.name !== "read_doc" && b.input && typeof b.input.query === "string");
+  if (search) return `Searching for “${String(search.input.query).slice(0, 80)}”…`;
+  if (reads) return reads === 1 ? "Reading a source…" : `Reading ${reads} sources…`;
+  return "Working…";
+}
+
+async function runChat(request, env, ctx, gate = ACCESS, emit = null, signal = null, instance = null) {
+  const say = typeof emit === "function" ? emit : () => {};
   let body;
   try {
     body = await request.json();
   } catch {
-    return json({ error: "invalid JSON body" }, 400);
+    return { status: 400, payload: { error: "invalid JSON body" } };
   }
   const history = Array.isArray(body.messages) ? body.messages.slice(-40) : [];
   if (!history.length || history[history.length - 1].role !== "user") {
-    return json({ error: "messages must end with a user message" }, 400);
+    return { status: 400, payload: { error: "messages must end with a user message" } };
   }
 
-  if (MODEL_CONFIG_ERROR) return json({ error: `chat unavailable: ${MODEL_CONFIG_ERROR}` }, 503);
+  if (MODEL_CONFIG_ERROR) return { status: 503, payload: { error: `chat unavailable: ${MODEL_CONFIG_ERROR}` } };
   const client = modelClientFactory(env);
   const pack = await loadPack(env);
 
   // Identity-aware scoping (#53). Read for AUTHZ only — the observability record
-  // below still carries no identity, by design. "" when the portal has no access
-  // config or the request carries no Access header.
+  // below still carries no identity, by design. "" when the well is open
+  // (`access.open`) or the request carries no Access header.
   const userEmail = gate.present ? accessEmail(request) : "";
   // Tools withheld from this user are removed from the tool list as well as
   // refused at call time, so the model never sees a tool it cannot use.
-  const userTools = gate.enabled ? TOOLS.filter((t) => gate.toolAllowed(t.name, userEmail)) : TOOLS;
+  const offered = instance ? [...TOOLS, ...[...instance.values()].map((tool) => tool.definition)] : TOOLS;
+  // A conversation narrowed to some scopes drops the other scopes' tools.
+  const selected = Array.isArray(body.scopes) ? SCOPES.filter((s) => body.scopes.includes(s.id)) : [];
+  const scoped = new Set(SCOPES.flatMap((s) => s.tools));
+  const inScope = new Set(selected.flatMap((s) => s.tools));
+  const narrowed = selected.length ? offered.filter((t) => !scoped.has(t.name) || inScope.has(t.name)) : offered;
+  const userTools = gate.enabled ? narrowed.filter((t) => gate.toolAllowed(t.name, userEmail)) : narrowed;
+  const scopeHint = selected.length && selected.length < SCOPES.length
+    ? `Scope: the reader limited this conversation to ${selected.map((s) => s.label || s.id).join(" + ")}; the other search tools are unavailable. If the answer likely lives outside it, say so and suggest widening the scope.`
+    : "";
   const userSystem = systemFor(userEmail, gate);
   // Defense in depth: the tools already hide what this user may not read; this
   // tells the model not to reconstruct it from pre-training or context.
@@ -1272,6 +1546,7 @@ async function handleChat(request, env, ctx, gate = ACCESS) {
   const actions = [];
   const textsSeen = [];
   const sourcesRead = [];
+  const linksRead = [];
   // Per-query tool-firing tally for observability (#30).
   const toolCalls = { search_knowledge: 0, read_doc: 0, search_graph: 0, code_context: 0, navigate: 0 };
   let turnsUsed = 0;
@@ -1279,11 +1554,23 @@ async function handleChat(request, env, ctx, gate = ACCESS) {
   // Mid-loop model API failure (#62): the loop stops, and the request still
   // answers with whatever was gathered plus an honest note — never a 500.
   let modelFailed = false;
+  let modelRefused = false;
   // Per-request tool-output context budget (#62), shared across every turn.
   const budget = { limit: MAX_TOOL_OUTPUT_CHARS, used: 0 };
   for (let turn = 0; turn < MAX_AGENT_TURNS; turn++) {
+    if (signal && signal.aborted) break;
     turnsUsed = turn + 1;
+    // The last turn answers from what the earlier turns read: without this a
+    // model still researching when the turns run out leaves no answer at all.
+    const finalTurn = turn > 0 && turn === MAX_AGENT_TURNS - 1;
     try {
+      if (turn === 0) say("status", { text: "Searching the knowledge base…" });
+      if (finalTurn) {
+        say("status", { text: "Writing the answer…" });
+        // Asked alongside the tool results: a system note alone gets an empty reply.
+        messages[messages.length - 1].content.push({ type: "text", text: FINAL_TURN_NOTE });
+      }
+      guardModelSend(messages, userEmail, gate);
       const stream = client.messages.stream({
         model: MODEL,
         max_tokens: mode.maxTokens,
@@ -1292,18 +1579,23 @@ async function handleChat(request, env, ctx, gate = ACCESS) {
         system: [
           { type: "text", text: userSystem, cache_control: { type: "ephemeral" } },
           { type: "text", text: mode.hint },
+          ...(scopeHint ? [{ type: "text", text: scopeHint }] : []),
           ...(identityNote ? [{ type: "text", text: identityNote }] : []),
         ],
         tools: userTools,
+        ...(finalTurn ? { tool_choice: { type: "none" } } : {}),
         messages,
-      });
+      }, signal ? { signal } : undefined);
+      if (emit && typeof stream.on === "function") stream.on("text", (t) => say("token", { t }));
       const next = await stream.finalMessage();
       if (!next || !Array.isArray(next.content)) throw new Error("empty model response");
       response = next;
     } catch (err) {
+      if (signal && signal.aborted) break;
       // Log for observability; the user gets the partial answer, not the detail.
       console.warn(`chat model error on turn ${turnsUsed}: ${String((err && err.message) || err)}`);
       modelFailed = true;
+      modelRefused = refusedSend(err);
       break;
     }
 
@@ -1331,19 +1623,24 @@ async function handleChat(request, env, ctx, gate = ACCESS) {
     }
 
     messages.push({ role: "assistant", content: response.content });
+    say("turn", {});
+    say("status", { text: toolStatus(response.content.filter((b) => b.type === "tool_use")) });
     // All four tools are READ-ONLY and independent, so the calls in one turn run
     // concurrently instead of serially (#62) — a turn that reads three documents
     // costs one round trip, not three. Ordered state (context budget, source
     // list, nav chips, tool tally) is applied below in BLOCK order, so the
     // conversation the model sees is identical whatever order they complete in.
     const callBlocks = response.content.filter((b) => b.type === "tool_use");
-    const settled = await Promise.all(callBlocks.map((block) => runToolCall(env, pack, block, userEmail, gate, accessEmail(request))));
+    const settled = await Promise.all(callBlocks.map((block) => narrowed.some((t) => t.name === block.name)
+      ? runToolCall(env, pack, block, userEmail, gate, accessEmail(request), instance)
+      : { text: `Error: ${block.name} is not available in this conversation.` }));
     const results = [];
     for (let i = 0; i < callBlocks.length; i++) {
       const block = callBlocks[i];
       const outcome = settled[i] || { text: "" };
       if (block.name in toolCalls) toolCalls[block.name] += 1;
       if (outcome.source && !sourcesRead.includes(outcome.source)) sourcesRead.push(outcome.source);
+      if (outcome.link && !linksRead.some((l) => l.url === outcome.link.url)) linksRead.push(outcome.link);
       if (outcome.action) actions.push(outcome.action);
       results.push({
         type: "tool_result",
@@ -1353,6 +1650,9 @@ async function handleChat(request, env, ctx, gate = ACCESS) {
     }
     messages.push({ role: "user", content: results });
   }
+
+  // The reader left: nothing to answer and nothing worth recording.
+  if (signal && signal.aborted) return { status: 499, payload: { error: "cancelled" } };
 
   // Strip markdown link syntax the model emitted despite instructions —
   // navigation belongs to the chips. Other markdown renders in the bubble.
@@ -1384,24 +1684,26 @@ async function handleChat(request, env, ctx, gate = ACCESS) {
   const sources = sourcesRead.map((p) => {
     const item = pack.find((i) => i && i.path === p);
     return { path: p, title: item && item.title ? item.title : p.split("/").pop() };
-  });
+  }).concat(linksRead);
   const answered =
     reply ||
     (modelFailed
-      ? "I could not complete this answer: the model service returned an error. Please try again."
+      ? (modelRefused
+        ? "I cannot answer this: your access level is above what this assistant's model is cleared to receive, so nothing was sent to it."
+        : "I could not complete this answer: the model service returned an error. Please try again.")
       : "I could not produce an answer — try rephrasing.");
 
   // Observability (#30): record the query + answer disposition. GROUNDED when the
   // agent read at least one source; DEGRADED when it produced no answer, fell back
   // to the longest-substantive-text path, or grounded nothing — i.e. the cases
   // worth surfacing as knowledge-base gaps. Query text + metadata only; no identity.
-  const degraded = modelFailed || !reply || fallbackFired || sourcesRead.length === 0;
+  const degraded = modelFailed || !reply || fallbackFired || sources.length === 0;
   observe(env, ctx, {
     ts: Date.now(),
     query: String(history[history.length - 1].content || "").slice(0, 2000),
     mode: body.mode || "standard",
     tools: toolCalls,
-    sourcesRead: sourcesRead.length,
+    sourcesRead: sources.length,
     actions: actions.length,
     turns: turnsUsed,
     replyChars: answered.length,
@@ -1414,7 +1716,7 @@ async function handleChat(request, env, ctx, gate = ACCESS) {
   // response shape is unchanged for existing clients.
   const payload = { reply: answered, actions, sources };
   if (modelFailed) payload.partial = true;
-  return json(payload);
+  return { status: 200, payload };
 }
 
 // --- Editor agent write path (#38) -----------------------------------------
@@ -1581,6 +1883,61 @@ function editorAccessOk(request) {
 // pass the artifact schema, and differ from the base only the way typed ops can
 // (records updated in place or appended; nothing removed; no other top-level key
 // changed except the record count). Returns the normalized bytes to commit.
+async function checkCollectionFileRecords(env, spec, document) {
+  const brain = config.brain || {};
+  if (!Object.hasOwn(brain, "collectionAuthority")) return;
+  const route = brain.collectionAuthority;
+  const refuse = () => { throw Object.assign(new Error("legacy record conflicts with selected native collections"), {status: 422}); };
+  if (!route || route.format !== "studio-collection-authority/v1" || Object.hasOwn(brain, "authority")
+      || !route.collections || typeof route.collections !== "object" || Array.isArray(route.collections)
+      || Object.keys(route.collections).length !== 2
+      || new Set(Object.values(route.collections)).size !== 2
+      || !Object.values(route.collections).every(kind => ["studio.app", "studio.component"].includes(kind))) refuse();
+  const reserved = new Set(["App", "Component", "studio.app", "studio.component"]);
+  if (reserved.has(spec.kind)) refuse();
+  // Generated kinds identify the editable artifact, but actual node labels come
+  // from the current ontology. Check both before any Git publication.
+  const response = await env.ASSETS.fetch(new Request("https://assets.invalid/brain-schema.json"));
+  if (!response.ok || !response.body) refuse();
+  const reader = response.body.getReader(), parts = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 2 * 1024 * 1024) refuse();
+      parts.push(value);
+    }
+  } finally { await reader.cancel(); reader.releaseLock(); }
+  let declaration;
+  try {
+    const raw = new Uint8Array(bytes);
+    let offset = 0;
+    for (const part of parts) { raw.set(part, offset); offset += part.byteLength; }
+    declaration = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(raw));
+  } catch { refuse(); }
+  if (!Array.isArray(declaration?.kinds) || declaration.kinds.length > 10000) refuse();
+  const seen = new Set();
+  let matched = false;
+  for (const item of declaration.kinds) {
+    if (!item || typeof item.id !== "string" || !item.id || seen.has(item.id)) refuse();
+    seen.add(item.id);
+    if (item.artifact !== spec.path) continue;
+    const nodes = item.node === null ? [] : typeof item.node === "string" ? [item.node] : item.node;
+    if (!Array.isArray(nodes) || nodes.some(node => typeof node !== "string" || !node)) refuse();
+    if (reserved.has(item.id) || nodes.some(node => reserved.has(node))) refuse();
+    if (item.id === spec.kind) matched = true;
+  }
+  if (!matched) refuse();
+  for (const row of document[spec.collection] || []) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+    if (reserved.has(row.kind) || typeof row.collection === "string" && Object.hasOwn(route.collections, row.collection)
+        || [row.id, row.key].some(id => typeof id === "string"
+          && (id.startsWith("studio.app:") || id.startsWith("studio.component:")))) refuse();
+  }
+}
+
 async function checkCommitFile(env, repo, spec, f) {
   if (!/^[\w-]{1,64}$/.test(String(f.baseSha))) {
     throw Object.assign(new Error(`invalid base SHA for ${f.path}`), { status: 422 });
@@ -1611,6 +1968,7 @@ async function checkCommitFile(env, repo, spec, f) {
   } catch (err) {
     throw Object.assign(new Error(`schema invalid: ${f.path}: ${err.message || err}`), { status: 422 });
   }
+  await checkCollectionFileRecords(env, spec, after);
   return JSON.stringify(after, null, 2) + "\n";
 }
 
@@ -1642,6 +2000,7 @@ async function buildDraft(env, repo, ref, ops, artifacts) {
     } catch (err) {
       throw new Error(`schema invalid: ${entry.path}: ${err.message || err}`);
     }
+    await checkCollectionFileRecords(env, entry.spec, entry.doc);
     const after = JSON.stringify(entry.doc, null, 2) + "\n";
     files.push({ path: entry.path, before: entry.before, after, baseSha: entry.baseSha });
   }
@@ -1663,6 +2022,9 @@ async function handleEdit(request, env, ctx, gate = ACCESS) {
   }
   const action = body.action || "draft";
   const repo = authoringRepo(env);
+  const editEmail = gate.present ? accessEmail(request) : "";
+  const modelFor = (step) => guardedModelClient(env, editEmail, gate, step);
+  const refusal = (err) => json({error: `${err.message}`}, 403);
 
   // Optional native drafting uses the SAME authenticated operations and never writes.
   if (action === "knowledge-draft") {
@@ -1678,10 +2040,13 @@ async function handleEdit(request, env, ctx, gate = ACCESS) {
       const serviceTokens = Object.values(mapping).filter(value => typeof value === "string" && value.length > 0 && value.length <= 4096);
       const containsCredential = value => carriesCredential(env, value) || serviceTokens.some(token => String(value).includes(token));
       if (containsCredential(JSON.stringify(body))) return new Response(null, {status: 422, headers: {"cache-control": "private, no-store"}});
-      const draft = await draftGovernedChange(request, env, body, {client: modelClientFactory(env), model: MODEL, containsCredential});
+      const draft = await draftGovernedChange(request, env, body, {client: modelFor("portal-authoring-draft"), model: MODEL, containsCredential});
       if (containsCredential(JSON.stringify(draft))) return privateJson({error: "draft refused"});
       return privateJson(draft);
-    } catch { return new Response(null, {status: 503, headers: {"cache-control": "private, no-store"}}); }
+    } catch (err) {
+      if (refusedSend(err)) return refusal(err);
+      return new Response(null, {status: 503, headers: {"cache-control": "private, no-store"}});
+    }
   }
 
   // Optional registered-file drafting uses the SAME authenticated operations and never writes.
@@ -1698,10 +2063,13 @@ async function handleEdit(request, env, ctx, gate = ACCESS) {
       const serviceTokens = Object.values(mapping).filter(value => typeof value === "string" && value.length > 0 && value.length <= 4096);
       const containsCredential = value => carriesCredential(env, value) || serviceTokens.some(token => String(value).includes(token));
       if (containsCredential(JSON.stringify(body))) return new Response(null, {status: 422, headers: {"cache-control": "private, no-store"}});
-      const draft = await draftRegisteredFileChange(request, env, body, {client: modelClientFactory(env), model: MODEL, containsCredential});
+      const draft = await draftRegisteredFileChange(request, env, body, {client: modelFor("portal-authoring-draft"), model: MODEL, containsCredential});
       if (containsCredential(JSON.stringify(draft))) return privateJson({error: "draft refused"});
       return privateJson(draft);
-    } catch { return new Response(null, {status: 503, headers: {"cache-control": "private, no-store"}}); }
+    } catch (err) {
+      if (refusedSend(err)) return refusal(err);
+      return new Response(null, {status: 503, headers: {"cache-control": "private, no-store"}});
+    }
   }
 
   // Optional exact nested-JSON drafting uses the SAME authenticated operations and never writes.
@@ -1718,10 +2086,13 @@ async function handleEdit(request, env, ctx, gate = ACCESS) {
       const serviceTokens = Object.values(mapping).filter(value => typeof value === "string" && value.length > 0 && value.length <= 4096);
       const containsCredential = value => carriesCredential(env, value) || serviceTokens.some(token => String(value).includes(token));
       if (containsCredential(JSON.stringify(body))) return new Response(null, {status: 422, headers: {"cache-control": "private, no-store"}});
-      const draft = await draftRegisteredJSONValues(request, env, body, {client: modelClientFactory(env), model: MODEL, containsCredential});
+      const draft = await draftRegisteredJSONValues(request, env, body, {client: modelFor("portal-authoring-draft"), model: MODEL, containsCredential});
       if (containsCredential(JSON.stringify(draft))) return privateJson({error: "draft refused"});
       return privateJson(draft);
-    } catch { return new Response(null, {status: 503, headers: {"cache-control": "private, no-store"}}); }
+    } catch (err) {
+      if (refusedSend(err)) return refusal(err);
+      return new Response(null, {status: 503, headers: {"cache-control": "private, no-store"}});
+    }
   }
 
   // A store authority is written only by its own governed writer (the knowledge
@@ -1749,9 +2120,15 @@ async function handleEdit(request, env, ctx, gate = ACCESS) {
     const {governedEdit} = await import("./policy-authoring.js");
     return governedEdit(request, env, body, config, {
       actor: accessEmail, repo: authoringRepo, branch: AUTHORING_BRANCH, artifacts,
-      canRead: (path, actor) => gate.canRead(path, actor), get: ghGetFile, put: ghPutFile,
+      canRead: (path, actor) => gate.canRead(path, actor), get: ghGetFile,
+      put: Object.hasOwn(config.brain || {}, "collectionAuthority") ? async (...args) => {
+        const spec = Object.values(artifacts).find(item => item.path === args[2]);
+        if (!spec) throw new Error("Selected source artifact is unavailable");
+        await checkCollectionFileRecords(env, spec, JSON.parse(args[3]));
+        return ghPutFile(...args);
+      } : ghPutFile,
       apply: (doc, op) => applyEditOp(doc, op, artifacts), json,
-      agentDraft: AUTHORING_AGENT && modelAvailable(env) ? (input) => draftOpsFromAgent(env, input, artifacts) : null,
+      agentDraft: AUTHORING_AGENT && modelAvailable(env) ? (input) => draftOpsFromAgent(env, input, artifacts, modelFor("portal-edit-agent")) : null,
     });
   }
 
@@ -1766,10 +2143,12 @@ async function handleEdit(request, env, ctx, gate = ACCESS) {
   if (action === "buffer") {
     if (!AUTHORING_WYSIWYG_AGENT) return json({ error: "buffer edit-agent not enabled" }, 404);
     if (!modelAvailable(env)) return json({ error: "edit-agent unavailable" }, 503);
-    const client = modelClientFactory(env);
+    const client = modelFor("portal-edit-agent");
     const command = String(body.command || "rewrite");
     const selection = String(body.selection || body.text || "").slice(0, 32000);
-    const stream = client.messages.stream({
+    let stream;
+    try {
+      stream = client.messages.stream({
       model: MODEL,
       max_tokens: 4000,
       system: [{ type: "text", text: editorSystem(artifacts) }],
@@ -1779,7 +2158,11 @@ async function handleEdit(request, env, ctx, gate = ACCESS) {
           content: `Apply the edit command "${command}" to the following markdown selection and return ONLY the rewritten markdown (no preamble, no fences). Honor the content conventions (no emojis, plain professional prose).\n\n---\n${selection}`,
         },
       ],
-    });
+      });
+    } catch (err) {
+      if (refusedSend(err)) return refusal(err);
+      throw err;
+    }
     const resp = await stream.finalMessage();
     const out = (resp.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
     return json({ markdown: out, committed: false });
@@ -1853,7 +2236,12 @@ async function handleEdit(request, env, ctx, gate = ACCESS) {
   if (!ops) {
     if (!AUTHORING_AGENT) return json({ error: "conversational edit not enabled" }, 404);
     if (!modelAvailable(env)) return json({ error: "edit-agent unavailable" }, 503);
-    ops = await draftOpsFromAgent(env, body, artifacts);
+    try {
+      ops = await draftOpsFromAgent(env, body, artifacts, modelFor("portal-edit-agent"));
+    } catch (err) {
+      if (refusedSend(err)) return refusal(err);
+      throw err;
+    }
     if (!ops.length) return json({ error: "the editor agent produced no change" }, 422);
   }
   let draft;
@@ -1870,8 +2258,7 @@ async function handleEdit(request, env, ctx, gate = ACCESS) {
 // ops it staged (update_record / add_record / set_status). It has EDIT_TOOLS only
 // — never the read TOOLS — and never commits; the worker collects its tool calls
 // as the draft ops. Gated by AUTHORING_AGENT.
-async function draftOpsFromAgent(env, body, artifacts) {
-  const client = modelClientFactory(env);
+async function draftOpsFromAgent(env, body, artifacts, client) {
   const history = Array.isArray(body.messages) ? body.messages.slice(-20) : [];
   const messages = history.map((m) => ({
     role: m.role === "assistant" ? "assistant" : "user",
@@ -1931,6 +2318,21 @@ function accessNotFound() {
     status: 404,
     headers: { "content-type": "text/plain", "cache-control": "private, no-store" },
   });
+}
+
+// A vault object is ciphertext under whatever name it is stored: a served .json body that parses
+// to one is refused, whoever asks (#775). Bodies are bounded; a vault object is a few hundred bytes.
+const VAULT_JSON_BYTES = 64 * 1024;
+async function refuseVaultJson(response, pathname) {
+  if (!response || !response.ok || !String(pathname).toLowerCase().endsWith(".json")) return response;
+  const declared = Number(response.headers.get("content-length"));
+  if (declared > VAULT_JSON_BYTES) return response;
+  try {
+    const text = await response.clone().text();
+    if (text.length > VAULT_JSON_BYTES) return response;
+    if (isVaultNode(JSON.parse(text))) return accessNotFound();
+  } catch { /* not JSON: nothing to refuse */ }
+  return response;
 }
 
 // Identity-aware static serving (#53). Returns a Response when this request is
@@ -2016,9 +2418,9 @@ async function serveScoped(request, env, url, gate = ACCESS) {
   // brain filter dropped the very same node. Unfiltered artifacts now fail
   // CLOSED: if the body mentions a path this reader may not read, they get a
   // 404 instead. A reader allowed to see everything it mentions gets the
-  // original response object untouched, so an unscoped portal is unaffected.
+  // original response object untouched, so an open well is unaffected.
   if (clean.endsWith(".json")) {
-    const r = await env.ASSETS.fetch(request);
+    const r = await refuseVaultJson(await env.ASSETS.fetch(request), clean);
     if (!r || !r.ok) return r || null;
     let data;
     try {
@@ -2044,8 +2446,26 @@ async function serveScoped(request, env, url, gate = ACCESS) {
 }
 
 // Explicit trusted instance composition; no config-driven module discovery.
-export function createWorker({ access: configured = ACCESS, routes = {} } = {}) {
+export function createWorker({ access: configured = ACCESS, routes = {}, tools = [] } = {}) {
   const handlers = new Map(Object.entries(routes));
+  // Instance read tools for the chat agent. They run under the same access gate
+  // as the built-ins and cannot shadow one.
+  if (!Array.isArray(tools)) throw new TypeError("Instance tools must be a list");
+  const instance = new Map();
+  for (const tool of tools) {
+    const definition = tool && tool.definition;
+    const name = definition && definition.name;
+    if (typeof name !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(name) || typeof tool.run !== "function" ||
+        typeof definition.description !== "string" || !definition.input_schema ||
+        typeof definition.input_schema !== "object") {
+      throw new TypeError("Instance tools need a definition {name, description, input_schema} and a run function");
+    }
+    if (TOOLS.some((t) => t.name === name) || instance.has(name)) {
+      throw new TypeError(`Instance tool ${name} shadows another tool`);
+    }
+    instance.set(name, { definition: { name, description: definition.description, input_schema: definition.input_schema },
+      run: tool.run });
+  }
   for (const [path, handler] of handlers) {
     if (!/^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(path) ||
         path === "/api" || path.startsWith("/api/") || typeof handler !== "function") {
@@ -2065,14 +2485,7 @@ export function createWorker({ access: configured = ACCESS, routes = {} } = {}) 
       const email = accessEmail(request);
       if (!access.canRead(url.pathname, email)) return accessNotFound();
       // Identity is bound to this request, never supplied in tool arguments.
-      const reads = Object.freeze({
-        allows: (name) => access.toolAllowed(name, email),
-        call: async (name, input = {}) => {
-          if (!TOOLS.some((tool) => tool.name === name)) return "Error: unknown read tool";
-          const result = await runToolCall(env, await loadPack(env), {name, input}, email, access);
-          return result.text;
-        },
-      });
+      const reads = readsFor(env, email, access);
       try {
         const response = await extension(request, env, ctx, reads);
         if (!(response instanceof Response)) throw new TypeError("Extension did not return a Response");
@@ -2096,8 +2509,13 @@ export function createWorker({ access: configured = ACCESS, routes = {} } = {}) 
 
     if (url.pathname === "/api/chat") {
       if (request.method !== "POST") return json({ error: "POST only" }, 405);
+      // A client that accepts SSE gets the streamed answer; any other caller
+      // keeps the single JSON response.
+      if ((request.headers.get("accept") || "").includes("text/event-stream")) {
+        return chatStream(request, env, ctx, access, instance);
+      }
       try {
-        return await handleChat(request, env, ctx, access);
+        return await handleChat(request, env, ctx, access, instance);
       } catch (err) {
         return json({ error: `agent error: ${err.message || err}` }, 500);
       }
@@ -2115,15 +2533,23 @@ export function createWorker({ access: configured = ACCESS, routes = {} } = {}) 
       }
     }
 
+    // A vault object is ciphertext: it is never served as a static file either (#775).
+    if (isVaultPath(normalizePath(url.pathname) || url.pathname)) return accessNotFound();
+
     // Identity-aware read scoping (#53). Skipped entirely when client.config.json
-    // has no `access` block, so an unscoped portal serves exactly the bytes it
-    // always did, with the same headers and no extra work.
-    if (access.present) {
+    // declares `access: {"open": true}` (#637; no block at all is lockdown, not
+    // open), so an open well serves exactly the bytes it always did, with the
+    // same headers and no extra work.
+    if (Object.hasOwn(config.brain || {}, "collectionAuthority")
+        && ["_internal", "apps"].includes(normalizePath(url.pathname)?.split("/")[0])) {
+      return accessNotFound();
+    }
+    if (access.present || Object.hasOwn(config.brain || {}, "collectionAuthority")) {
       const scoped = await serveScoped(request, env, url, access);
       if (scoped) return scoped;
     }
 
-    const resp = await env.ASSETS.fetch(request);
+    const resp = await refuseVaultJson(await env.ASSETS.fetch(request), url.pathname);
     const ct = resp.headers.get("content-type") || "";
     if (!ct.includes("text/html")) return resp;
 
@@ -2132,18 +2558,22 @@ export function createWorker({ access: configured = ACCESS, routes = {} } = {}) 
     // tiny inline <head> script that resolves prefers-color-scheme synchronously
     // so OS-preference users also avoid the flash. Either way data-theme is set
     // before the body renders; theme.js/bubble.js take over once they load.
-    const cookieTheme = themeFromCookie(request);
+    const { theme, locked } = pageTheme(request);
 
     return new HTMLRewriter()
       .on("html", {
         element(el) {
-          if (cookieTheme) el.setAttribute("data-theme", cookieTheme);
+          if (theme) el.setAttribute("data-theme", theme);
+          if (locked) el.setAttribute("data-theme-locked", "");
         },
       })
       .on("head", {
         element(el) {
-          if (!cookieTheme) {
+          if (!theme) {
             el.prepend(`<script>${NOFLASH_SCRIPT}</script>`, { html: true });
+          }
+          if (BRAND_STYLESHEET) {
+            el.append(`<link rel="stylesheet" href="${withV(BRAND_STYLESHEET)}">`, { html: true });
           }
         },
       })

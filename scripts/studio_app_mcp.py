@@ -6,8 +6,10 @@ the authority's existing independent operations.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
+import inspect
 import base64
 import json
 import os
@@ -26,6 +28,16 @@ from studio_app_sessions import (MAX_CHUNK_BYTES, MAX_FRAME_BYTES, MAX_SESSION_B
 
 SERVER_NAME = "mimwell-studio-apps"
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")
+_LOCAL_CAPACITY_WRITERS = (
+    "native-sqlite-transactions", "managed-local-blob-envelopes",
+    "studio-app-session-upload-save", "protected-app-transfer-destination",
+    "owner-disabled-bundle-install", "host-protected-snapshot-capture",
+)
+_LOCAL_CAPACITY_REFUSALS = (
+    "remote-blob-routes", "other-native-drivers", "installed-bundle-replacement",
+    "authority-restore-activation-cutover-resume-migrate", "session-retention-deletion",
+    "unknown-private-residue", "unregistered-managed-roots", "unresolved-effect-debt",
+)
 _ATTACHMENT_BASE_FIELDS = {"id", "size", "sha256", "role", "format", "mediaType"}
 _PGLITE_METADATA_FIELDS = {"postgresMajor", "pgliteVersion", "compression", "expandedBytes", "expandedSha256"}
 
@@ -389,6 +401,14 @@ class StudioAppsMCP:
         if type(max_line_bytes) is not int or not 1 <= max_line_bytes <= MAX_FRAME_BYTES:
             raise ValueError("Studio App MCP frame limit is invalid")
         self.identity, self.aliases, self.resolve = identity, aliases, resolve
+        # A resolver that can skip the storage measurement is asked to when only
+        # session bytes are sealed or opened; any other resolver is called as before.
+        self._resolve_for_session = resolve
+        try:
+            if "measure_storage" in inspect.signature(resolve).parameters:
+                self._resolve_for_session = functools.partial(resolve, measure_storage=False)
+        except (TypeError, ValueError):
+            pass
         self.storage_admission = storage_admission
         self.sessions, self.clock = sessions, clock
         self.max_line_bytes = max_line_bytes
@@ -418,7 +438,10 @@ class StudioAppsMCP:
         if _selected is not None and direction != "validate":
             raise StoreError("Studio App borrowed session selection is invalid")
         own_selected = _selected is None
-        selected = self.resolve(actor, alias, capability) if own_selected else _selected
+        # Sealing and opening session bytes makes no admission decision, so this
+        # selection skips the storage inventory; route, grants, authority, bundle
+        # and protection are still selected fresh (#939).
+        selected = self._resolve_for_session(actor, alias, capability) if own_selected else _selected
         try:
             if (selected["authority"] != payload.get("authority")
                     or selected["binding"] != payload.get("binding")
@@ -2326,7 +2349,7 @@ class RegisteredHost:
         read/propose grants and bearer tokens cannot authorize installation.
         """
         from brain_storage_admission import _open_directory_chain, _selected_authority_path, load_registration
-        from knowledge_store import SQLiteAuthority, adopted_authority, authority_class, resolve_store_dsn
+        from knowledge_store import SQLiteAuthority, selected_record_authority, authority_class, resolve_store_dsn
         from knowledge_policy import fingerprint
 
         root = self.root.resolve(strict=True)
@@ -2340,9 +2363,9 @@ class RegisteredHost:
             os.close(root_fd)
         config_path = self._reject_symlink_path(root / "client.config.json")
         config = self._read_bounded_json(config_path, max_bytes=1024 * 1024, private=False)
-        selected = adopted_authority(config)
+        selected = selected_record_authority(config)
         uid = str(os.geteuid())
-        authority = (config.get("brain") or {}).get("authority")
+        authority = selected
         principals = authority.get("principalsByUid") if isinstance(authority, dict) else None
         operators = authority.get("operatorUids") if isinstance(authority, dict) else None
         if (not isinstance(selected, dict) or not isinstance(principals, dict)
@@ -2410,8 +2433,19 @@ class RegisteredHost:
         finally:
             store.close()
 
-    def storage_admission(self, actor, alias):
+    def selected_local_capacity(self, actor, alias):
+        """Explicit host-only complete selected-local observation, never a write grant.
+
+        This is deliberately not installed in the default MCP tool catalogue.
+        The embedding host selects it; clients cannot assert coverage or change
+        the registered routes, provider, limit, actor or enforcement profile.
+        """
+        return self.storage_admission(actor, alias, _complete_local=True)
+
+    def storage_admission(self, actor, alias, *, _complete_local=False):
         """Read the current brain-wide logical admission state without creating state."""
+        if type(_complete_local) is not bool:
+            raise StoreError("Selected local capacity mode is invalid")
         if not isinstance(actor, str) or not actor or not isinstance(alias, str):
             raise StoreError("Studio App admission is unavailable")
         if self.identity() != actor:
@@ -2422,7 +2456,7 @@ class RegisteredHost:
             from brain_storage_admission import (AdmissionLedger, InventoryBudget,
                 _selected_authority_path, fingerprint, inventory, load_registration)
             from brain_protection import assess, profile as validate_profile, requirements
-            from knowledge_store import blob_store_for, adopted_authority, resolve_store_dsn
+            from knowledge_store import blob_store_for, selected_record_authority, resolve_store_dsn
 
             host = self._host()
             entry = host["aliases"].get(alias)
@@ -2462,7 +2496,9 @@ class RegisteredHost:
 
             config_path = root / "client.config.json"
             config = self._read_bounded_json(config_path, max_bytes=1024 * 1024, private=False)
-            selected = adopted_authority(config)
+            if _complete_local and "collectionAuthority" in (config.get("brain") or {}):
+                raise StoreError("Complete selected-local capacity requires global native authority")
+            selected = selected_record_authority(config)
             if (not isinstance(selected, dict) or selected.get("binding") != store.contract.binding
                     or selected.get("store") != store.contract.authority):
                 raise StoreError("Studio App admission authority is unavailable")
@@ -2523,6 +2559,36 @@ class RegisteredHost:
                                       "all-brain-writers-covered"],
                     "routeBasisSha256": route_basis,
                     "checkedAt": _utcnow()}
+                if _complete_local:
+                    # The same held ledger snapshot and complete inventory bind
+                    # all canonical local writers. No cached/operator-asserted
+                    # success, partial totals, unknown outcomes or overflow.
+                    if (ledger_state["registrationSha256"] != registration_sha256
+                            or set(ledger_state["states"]) - {"reserved", "settled"}
+                            or used_bytes + reserved_bytes > limit_bytes):
+                        raise StoreError("Selected local capacity requires reconciled current debt")
+                    required_classes = {"native", "managedBlobs", "retainedAppBundleVersions",
+                                        "currentAppBundleWorktree", "pendingUploadsAndSessions"}
+                    required_classes.update(item["kind"] + ":" + item["id"]
+                                            for item in registration["retainedRoots"])
+                    if not required_classes.issubset(measured["classes"]):
+                        raise StoreError("Selected local capacity inventory is incomplete")
+                    coverage = {"profile": "canonical-selected-local/v1", "complete": True,
+                                "writers": list(_LOCAL_CAPACITY_WRITERS),
+                                "refusedModes": list(_LOCAL_CAPACITY_REFUSALS),
+                                "accountedClasses": sorted(required_classes)}
+                    result = {key: value for key, value in result.items()
+                              if key not in {"writerCoverage", "claimsNotMade"}}
+                    result.update(format="brain-selected-local-capacity/v1",
+                        aggregateCapacityAvailable=True, coverage=coverage,
+                        registrationSha256=registration_sha256,
+                        coverageBasisSha256=fingerprint({"coverage": coverage,
+                            "registrationSha256": registration_sha256,
+                            "inventoryBasisSha256": measured["basisSha256"],
+                            "routeBasisSha256": route_basis,
+                            "budget": result["budget"], "protection": result["protection"]}),
+                        claimsNotMade=["physical-disk-capacity", "whole-root-protection",
+                                       "noncooperating-external-writers", "cross-store-atomicity"])
                 compact_response(result)
                 budget.check_time()
 
@@ -2538,7 +2604,7 @@ class RegisteredHost:
                         or fingerprint(fresh_registration) != registration_sha256):
                     raise StoreError("Studio App admission registration changed")
                 _selected_authority_path(root, store, fresh_registration)
-                fresh_selected = adopted_authority(fresh_config)
+                fresh_selected = selected_record_authority(fresh_config)
                 fresh_dsn = resolve_store_dsn(fresh_config, fresh_selected["store"])
                 fresh_path = Path(fresh_dsn)
                 if not fresh_path.is_absolute():
@@ -2624,8 +2690,8 @@ class RegisteredHost:
         _validate_registered_app_protection(selected_registration, protection)
         return protection
 
-    def resolve(self, actor, alias, capability, *, capability_discovery=False):
-        if type(capability_discovery) is not bool:
+    def resolve(self, actor, alias, capability, *, capability_discovery=False, measure_storage=True):
+        if type(capability_discovery) is not bool or type(measure_storage) is not bool:
             raise StoreError("Studio App alias is unavailable")
         if not isinstance(alias, str):
             raise StoreError("Studio App alias is unavailable")
@@ -2646,8 +2712,8 @@ class RegisteredHost:
         from knowledge_store import SQLiteAuthority, blob_store_for
         config_path = self._reject_symlink_path(root / "client.config.json")
         config = self._read_bounded_json(config_path, max_bytes=1024 * 1024, private=False)
-        from knowledge_store import adopted_authority, resolve_store_dsn
-        selected = adopted_authority(config)
+        from knowledge_store import selected_record_authority, resolve_store_dsn
+        selected = selected_record_authority(config)
         if (not isinstance(selected, dict) or selected.get("binding") != entry["binding"]
                 or not isinstance(selected.get("store"), str)):
             raise StoreError("Studio App alias differs from the currently selected native authority")
@@ -2667,6 +2733,11 @@ class RegisteredHost:
         try:
             if not store.contract.studio_apps_enabled:
                 raise StoreError("Studio App profile is not selected")
+            if "collectionAuthority" in (config.get("brain") or {}):
+                from brain_storage_admission import load_registration, _selected_authority_path
+                selected_record_authority(config, store.contract)
+                scoped_registration = load_registration(root, required=True)
+                _selected_authority_path(root, store, scoped_registration)
             blob_store = blob_store_for(root, config, store.contract)
             selected_registration = None
             authority_after = authority_path.stat()
@@ -2708,7 +2779,7 @@ class RegisteredHost:
                     admission = None
             else:
                 from brain_storage_admission import configured_admission
-                admission = configured_admission(root, store)
+                admission = configured_admission(root, store, measure=measure_storage)
                 if admission is not None:
                     selected_registration = admission[0].registration
             # Pin the current native policy/contract on this selected connection.
@@ -2881,7 +2952,7 @@ class RegisteredHost:
                 fresh_config = self._read_bounded_json(config_path, max_bytes=1024 * 1024, private=False)
                 if hashlib.sha256(encode(fresh_config)).hexdigest() != route["configSha256"]:
                     raise StoreError("Studio App selected authority configuration changed during discovery")
-                fresh_selected = adopted_authority(fresh_config)
+                fresh_selected = selected_record_authority(fresh_config)
                 if (not isinstance(fresh_selected, dict) or fresh_selected.get("binding") != entry["binding"]
                         or fresh_selected.get("store") != selected["store"]):
                     raise StoreError("Studio App selected authority changed during discovery")

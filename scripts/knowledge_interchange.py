@@ -11,10 +11,13 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 
 import rfc8785
 
-LEGACY_ALIASES = ("conflict-kg/v1", "calliope-kg/v1")
+LEGACY_ALIASES = ("calliope-kg/v1",)
+# Retired by #436: stored graphs carrying it are converted with make migrate-kg.
+RETIRED = "conflict-kg/v1"
 ALIASES = ("mimwell-kg/v1", *LEGACY_ALIASES)
 FORMAT = "brain-exchange/v1"
 PORTABLE_FORMAT = "brain-exchange/v2"
@@ -117,6 +120,8 @@ def _graph(value, kind, edge_kind):
 def portable(value):
     """Normalize legacy top-level props without losing or guessing collisions."""
     _shape(value, ("format", "nodes", "edges"))
+    if value["format"] == RETIRED:
+        raise InterchangeError(f"{RETIRED} is retired; run make migrate-kg to restamp it as {ALIASES[0]}")
     if value["format"] not in ALIASES:
         raise InterchangeError("unsupported portable graph version")
     _graph(value, "type", "type")
@@ -148,7 +153,7 @@ def graph_identity(value):
 def source_format(value):
     _object(value, "source")
     canonical(value)
-    if value.get("format") in ALIASES:
+    if value.get("format") in (*ALIASES, RETIRED):
         portable(value)
         return value["format"]
     if "format" in value:
@@ -302,7 +307,7 @@ def write_sqlite(path, package):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     os.close(fd)
     try:
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.executescript("""
                 CREATE TABLE exchange (id INTEGER PRIMARY KEY CHECK(id=1), archive TEXT NOT NULL);
                 CREATE TABLE nodes (ordinal INTEGER UNIQUE NOT NULL, id TEXT PRIMARY KEY,

@@ -1,0 +1,542 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/knowledge-operation-request/v16",
+  "title": "Ontology branching request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "authority",
+    "operation",
+    "arguments"
+  ],
+  "properties": {
+    "format": {
+      "const": "knowledge-operation-request/v16"
+    },
+    "authority": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "operation": {
+      "enum": [
+        "ontology.proposal.list",
+        "ontology.proposal.inspect",
+        "ontology.proposal.review",
+        "ontology.branch.list",
+        "ontology.diff",
+        "ontology.proposal.create",
+        "ontology.proposal.comment",
+        "ontology.checks.status",
+        "ontology.preview.run",
+        "ontology.branch.create",
+        "ontology.preview.status",
+        "ontology.preview.drop",
+        "ontology.rebase.status",
+        "ontology.rebase.apply",
+        "ontology.merge"
+      ]
+    },
+    "arguments": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.proposal.list"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "limit"
+            ],
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.proposal.inspect"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "proposal"
+            ],
+            "properties": {
+              "proposal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{16}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.proposal.review"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "proposal",
+              "expectedProposalSha256",
+              "decision",
+              "task",
+              "reason"
+            ],
+            "properties": {
+              "proposal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{16}$"
+              },
+              "expectedProposalSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "decision": {
+                "enum": [
+                  "approve",
+                  "reject",
+                  "comment"
+                ]
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.branch.list"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "limit"
+            ],
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.diff"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "base",
+              "branch"
+            ],
+            "properties": {
+              "base": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+                "not": {
+                  "pattern": "\\.\\.|//"
+                }
+              },
+              "branch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+                "not": {
+                  "pattern": "\\.\\.|//"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.proposal.create"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "base",
+              "branch"
+            ],
+            "properties": {
+              "base": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+                "not": {
+                  "pattern": "\\.\\.|//"
+                }
+              },
+              "branch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$",
+                "not": {
+                  "pattern": "\\.\\.|//"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.proposal.comment"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "proposal",
+              "expectedProposalSha256",
+              "task",
+              "reason"
+            ],
+            "properties": {
+              "proposal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{16}$"
+              },
+              "expectedProposalSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 2000
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.checks.status"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "proposal",
+              "recipe"
+            ],
+            "properties": {
+              "proposal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{16}$"
+              },
+              "recipe": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}@[0-9]+\\.[0-9]+\\.[0-9]+$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.preview.run"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "proposal"
+            ],
+            "properties": {
+              "proposal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{16}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.branch.create"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "base",
+              "branch"
+            ],
+            "properties": {
+              "base": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
+              },
+              "branch": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.preview.status"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "proposal"
+            ],
+            "properties": {
+              "proposal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{16}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.preview.drop"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "proposal"
+            ],
+            "properties": {
+              "proposal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{16}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.rebase.status"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "proposal"
+            ],
+            "properties": {
+              "proposal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{16}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.rebase.apply"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "proposal",
+              "resolutions"
+            ],
+            "properties": {
+              "proposal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{16}$"
+              },
+              "resolutions": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "ontology-rebase-resolution.schema.json"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "ontology.merge"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": [
+              "proposal",
+              "expectedProposalSha256",
+              "migrationPlan",
+              "recipe"
+            ],
+            "properties": {
+              "proposal": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{16}$"
+              },
+              "expectedProposalSha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "migrationPlan": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "ontology-migration-plan.schema.json"
+                  }
+                ]
+              },
+              "recipe": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}@[0-9]+\\.[0-9]+\\.[0-9]+$"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

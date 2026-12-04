@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/knowledge-operation-request/v15",
+  "title": "Ontology proposal list, inspect and review request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "authority", "operation", "arguments"],
+  "properties": {
+    "format": { "const": "knowledge-operation-request/v15" },
+    "authority": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "operation": { "enum": ["ontology.proposal.list", "ontology.proposal.inspect", "ontology.proposal.review"] },
+    "arguments": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "operation": { "const": "ontology.proposal.list" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": ["limit"],
+            "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "ontology.proposal.inspect" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": ["proposal"],
+            "properties": { "proposal": { "type": "string", "pattern": "^[a-f0-9]{16}$" } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "operation": { "const": "ontology.proposal.review" } } },
+      "then": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": false,
+            "required": ["proposal", "expectedProposalSha256", "decision", "task", "reason"],
+            "properties": {
+              "proposal": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
+              "expectedProposalSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "decision": { "enum": ["approve", "reject", "comment"] },
+              "task": { "type": ["string", "null"], "minLength": 1, "maxLength": 2000 },
+              "reason": { "type": "string", "minLength": 1, "maxLength": 2000 }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

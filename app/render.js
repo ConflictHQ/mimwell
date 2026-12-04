@@ -8,7 +8,7 @@
    embeds — all from a safe subset of HTML (untrusted raw HTML is escaped).
 
    Dependencies (load order does not matter; KBRender degrades if absent):
-     - marked          (required)   — https://cdn.jsdelivr.net/npm/marked/marked.min.js
+     - marked          (required)   — https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js
      - mermaid@11       (optional)   — diagrams; else ```mermaid stays a code block
      - highlight.js     (optional)   — lazy-loaded from CDN on first code block
    Styles live in app/render.css (link it on the page). The rendered container
@@ -25,8 +25,8 @@
 (function () {
   'use strict';
 
-  var HLJS_CSS = 'https://cdn.jsdelivr.net/npm/highlight.js@11/styles/github-dark.min.css';
-  var HLJS_JS  = 'https://cdn.jsdelivr.net/npm/highlight.js@11/lib/common.min.js';
+  var HLJS_CSS = 'https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.11.1/styles/github-dark.min.css';
+  var HLJS_JS  = 'https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.11.1/highlight.min.js';
   var PLOTLY_JS = 'https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2/plotly.min.js';
 
   // The full-page diagram canvas (#42) ships beside this file. Resolve it off

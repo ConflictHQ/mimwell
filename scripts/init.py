@@ -10,7 +10,7 @@ a nested target gets its own Git repository rather than using its parent workspa
         [--name "Acme Co"] [--domain acme.conflict.media] [--slug acme] \
         [--shortName ACME] [--store json|sqlite|both] [--features a,b] \
         [--purpose company|topic|personal|project] [--recipe example.company@1.3.0] \
-        [--identity "Leo Mata <leo@example.test>"] [--dry-run] [--force]
+        [--identity "Leo Mata <leo@example.test>"] [--access open|owners] [--dry-run] [--force]
 
 `--purpose`/`--recipe` select a brain kind (issue #200): which recipe from
 recipes/catalog.json derives the ontology overlays, the owning scope level and the
@@ -34,7 +34,10 @@ What it does (each step is previewed-only under --dry-run):
              brain.store, flips features, and — only when --purpose/--recipe
              is given — resolves `profile` (base + overlays),
              `scope.level`/`scope.id` and `portal.template` from the selected
-             recipe (recipes/catalog.json).
+             recipe (recipes/catalog.json). It always writes an explicit `access`
+             block (#637): `--access open` declares the well open,
+             `--access owners` declares the --identity email its only owner and
+             restricts everything else. A well with no block is closed.
   3. RENAME  the worker identity in the TARGET copies only: wrangler.toml and
              package.json `name` -> "<slug>-portal" (the only two hardcoded
              spots; client.config.json is the seam for everything else).
@@ -76,6 +79,7 @@ ROOT via parents[1], tolerant IO).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -303,6 +307,13 @@ def _parse_identity(identity: str) -> tuple[str, str]:
     return identity, ""
 
 
+def access_block(choice: str, identity: str = "") -> dict:
+    """The explicit `access` block a new scaffold is stamped with (#637)."""
+    if choice == "open":
+        return {"open": True}
+    return {"owners": [_parse_identity(identity)[1].lower()], "restricted": ["**"]}
+
+
 def _is_nonempty_dir(path: Path) -> bool:
     return path.is_dir() and any(path.iterdir())
 
@@ -402,13 +413,28 @@ def _tracked_source_paths() -> set[Path] | None:
     return paths | {parent for path in paths for parent in path.parents}
 
 
-def _copy_ignore(dir_path: str, names: list[str], *, source_paths: set[Path] | None = None) -> set[str]:
+def _engine_only_patterns() -> list[str]:
+    """The ownership manifest's engine-only paths (template_ownership.py), which
+    a scaffold never carries. Public editions omit the manifest: none."""
+    manifest = ROOT / "template-ownership.json"
+    if not manifest.is_file():
+        return []
+    from template_ownership import engine_only_paths
+    return [pattern for pattern, _, _ in engine_only_paths(json.loads(manifest.read_text(encoding="utf-8")))]
+
+
+def _copy_ignore(dir_path: str, names: list[str], *, source_paths: set[Path] | None = None,
+                 engine_only: list[str] = ()) -> set[str]:
     """shutil.copytree ignore callback: drop excluded dirs/files anywhere in
-    the tree, plus the brain DB family by prefix in app/."""
+    the tree, the engine-only paths, plus the brain DB family by prefix in app/."""
+    if engine_only:
+        from template_ownership import matches
     ignored: set[str] = set()
     for name in names:
         full = Path(dir_path) / name
         if source_paths is not None and full.relative_to(ROOT) not in source_paths:
+            ignored.add(name)
+        elif engine_only and matches(full.relative_to(ROOT).as_posix(), engine_only):
             ignored.add(name)
         elif full == ROOT / 'runtime/brain-classifier/target' or (name in EXCLUDE_DIRS and full.is_dir()):
             ignored.add(name)
@@ -426,11 +452,13 @@ def copy_template(target: Path, *, force: bool) -> None:
             f"ERROR: target {target} is non-empty. Re-run with --force to overwrite/re-copy."
         )
     source_paths = _tracked_source_paths()
+    engine_only = _engine_only_patterns()
     if target.exists() and force:
         shutil.rmtree(target)
     # An existing empty directory is a supported fresh target.
     shutil.copytree(ROOT, target, dirs_exist_ok=True,
-                    ignore=lambda directory, names: _copy_ignore(directory, names, source_paths=source_paths))
+                    ignore=lambda directory, names: _copy_ignore(directory, names, source_paths=source_paths,
+                                                                 engine_only=engine_only))
     _say(f"  copied template -> {target}")
 
 
@@ -440,9 +468,13 @@ def copy_template(target: Path, *, force: bool) -> None:
 # same ontology composition brain-recipes.py would report for that recipe,
 # instead of hand-maintaining a second copy of the inheritance/versioning rules.
 # ---------------------------------------------------------------------------
+def _has_recipe_catalog() -> bool:
+    """The recipe catalog ships as shards (recipes/catalog/) or, in an older engine, as one file."""
+    return (ROOT / "recipes" / "catalog" / "index.json").is_file() or (ROOT / "recipes" / "catalog.json").is_file()
+
+
 def _load_recipe_catalog():
-    catalog_path = ROOT / "recipes" / "catalog.json"
-    if not catalog_path.is_file():
+    if not _has_recipe_catalog():
         raise SystemExit(
             "ERROR: this edition does not include purpose/recipe selection. "
             "Run the default scaffold without --purpose or --recipe, or use an edition that ships recipes/catalog.json."
@@ -450,8 +482,7 @@ def _load_recipe_catalog():
     spec = importlib.util.spec_from_file_location("brain_recipes", ROOT / "scripts" / "brain_recipes.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    catalog_doc = _load_json(catalog_path)
-    return module, module.Catalog([catalog_doc], engine_root=ROOT)
+    return module, module.Catalog([module.read_catalog(ROOT)], engine_root=ROOT)
 
 
 def portal_template_for_scope(scope_level: str, overlays: list[str]) -> str:
@@ -530,7 +561,7 @@ def stamp_config(target: Path, opts: argparse.Namespace, composition: dict | Non
     if composition and scope_level != "project":
         label = {"company": "Company", "topic": "Topic", "personal": "Personal"}.get(
             composition["portal_template"], scope_level.title())
-        default_purpose = f"{name} {label} Brain"
+        default_purpose = f"{name} {label} Knowledge Well"
     purpose = opts.engagement or default_purpose
 
     # Owner seam (#206, Phase 2: canonical). brain.name/shortName/purpose/owner
@@ -592,6 +623,13 @@ def stamp_config(target: Path, opts: argparse.Namespace, composition: dict | Non
     # brain.store
     brain["store"] = opts.store
 
+    # Closed by default (#637): main() resolves --access for every fresh copy,
+    # so the scaffold states who may read it. A re-stamp keeps the block
+    # already there unless --access names a different choice.
+    choice = getattr(opts, "access", None)
+    if choice:
+        cfg["access"] = access_block(choice, getattr(opts, "identity", ""))
+
     # Feature flips: --features is a comma list of flags to turn ON; everything
     # else keeps the template default.
     if opts.features:
@@ -622,7 +660,7 @@ def stamp_config(target: Path, opts: argparse.Namespace, composition: dict | Non
         )
 
     _dump_json(cfg_path, cfg)
-    _say(f"  stamped {CONFIG_NAME}: brain={name!r} slug={slug!r} domain={domain!r} store={opts.store}")
+    _say(f"  stamped {CONFIG_NAME}: brain={name!r} slug={slug!r} domain={domain!r} store={opts.store} access={sorted(cfg['access']) if isinstance(cfg.get('access'), dict) else 'undeclared'}")
 
 
 # ---------------------------------------------------------------------------
@@ -807,7 +845,7 @@ def _record_secrets_in_deploy_doc(target: Path, domain: str) -> None:
     template ships no standalone deploy doc, so init writes one. Idempotent:
     the file is rewritten from the current domain each run."""
     doc = target / "DEPLOY.md"
-    if not (ROOT / "recipes" / "catalog.json").is_file():
+    if not _has_recipe_catalog():
         doc.write_text(
             "# Deployment\n\n"
             "This public edition scaffolds and verifies a brain. Choose a hosting target, "
@@ -851,7 +889,7 @@ def _warn_unset_secrets(target: Path, *, in_git: bool) -> None:
     """Non-fatal: warn if the required GitHub secrets look unset. Uses `gh
     secret list` when a gh CLI + repo remote exist; otherwise a generic
     reminder. Never fails the run."""
-    if not in_git or not (ROOT / "recipes" / "catalog.json").is_file():
+    if not in_git or not _has_recipe_catalog():
         return
     try:
         proc = subprocess.run(
@@ -884,6 +922,52 @@ def _warn_unset_secrets(target: Path, *, in_git: bool) -> None:
 # ---------------------------------------------------------------------------
 # Step 6 — rebuild generated artifacts
 # ---------------------------------------------------------------------------
+def write_sync_stamp(target: Path) -> None:
+    """Record the scaffold's sync baseline (#586, #577 item 1).
+
+    `tests/_util.py` reads app/.template-sync.json as the only signal of an
+    instance, so a scaffold without one ran `template_only` tests against the
+    instance's own content as soon as it customized pages or templates. The stamp
+    is what `template-update.py --bootstrap` would write against this checkout:
+    the hash of every template-owned file the scaffold still carries unmodified.
+    Public editions ship no ownership manifest, so they write none."""
+    manifest_path = ROOT / "template-ownership.json"
+    if not manifest_path.is_file():
+        return
+    from template_ownership import classify
+    manifest = _load_json(manifest_path)
+    files = {}
+    for path in sorted(p for p in target.rglob("*") if p.is_file()):
+        rel = path.relative_to(target).as_posix()
+        if classify(rel, manifest) != "template" or rel.startswith(".git/"):
+            continue
+        source = ROOT / rel
+        if source.is_file() and source.read_bytes() == path.read_bytes():
+            files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    stamp = {"ref": "scaffold", "files": files}
+    # Only a tracked checkout names a commit; an archive extracted under an
+    # unrelated repository must not borrow that repository's HEAD.
+    if _tracked_source_paths() is not None:
+        head = _git(ROOT, "rev-parse", "HEAD", check=False)
+        if head.returncode == 0 and head.stdout.strip():
+            commit = head.stdout.strip()
+            stamp.update(ref=commit, upstream={"remote": "init.py", "requestedRef": "HEAD", "commit": commit})
+    out = target / "app" / ".template-sync.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(stamp, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _say(f"  stamped sync baseline ({len(files)} template-owned files)")
+
+
+def regenerate_status(target: Path) -> None:
+    """Recompile app/status.json (#605) from the stamped config: the copied artifact
+    carries the template's own scope id, which is wrong for the new well."""
+    proc = subprocess.run([sys.executable, "scripts/gen-status.py"], cwd=target, capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stdout.write(proc.stdout)
+        sys.stderr.write(proc.stderr)
+        raise SystemExit(f"ERROR: scripts/gen-status.py failed in {target} (exit {proc.returncode}).")
+
+
 def rebuild(target: Path) -> None:
     _say("  running `make build` in the target …")
     proc = subprocess.run(
@@ -1105,7 +1189,7 @@ def print_plan(target: Path, opts: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 def print_next_actions(target: Path, opts: argparse.Namespace) -> None:
     slug = opts.slug or _slugify(opts.name)
-    if not (ROOT / "recipes" / "catalog.json").is_file():
+    if not _has_recipe_catalog():
         _say("\nPublic brain scaffold ready (git repo initialized, bootstrap commit made). Next:")
         _say(f"  1. cd {target}")
         _say("  2. Add the brain's knowledge and records under knowledge/ and app/.")
@@ -1162,6 +1246,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--features", default="", help="Comma-separated feature flags to turn ON (e.g. 'authoring,semantic_search').")
     p.add_argument("--identity", default="", help="Git identity for the new repo, 'Name <email>' (set LOCAL only).")
+    p.add_argument(
+        "--access", default=None, choices=("open", "owners"),
+        help=("The explicit access block to write. Default: 'owners' when --identity has an email, otherwise required. 'open' declares the well open to every reader; "
+              "'owners' makes the --identity email its only owner and restricts everything else. "
+              "A well with no access block is closed to every reader."),
+    )
     p.add_argument("--dry-run", action="store_true", help="Print the plan and exit without writing anything.")
     p.add_argument("--force", action="store_true", help="Overwrite/re-copy a non-empty target.")
     p.add_argument(
@@ -1192,13 +1282,25 @@ def main(argv: list[str] | None = None) -> int:
     ensure_required(opts, interactive_ok=True)
     if not opts.slug:
         opts.slug = _slugify(opts.name)
-
     # Resolved once, before anything is written, so a bad --purpose/--recipe
     # fails fast rather than after copying (or --force-wiping) the target.
     composition = resolve_composition(opts)
 
     already_scaffolded = (target / CONFIG_NAME).exists()
     recopy = opts.force or not already_scaffolded
+
+    # Closed by default (#637): a fresh copy never comes out open by accident.
+    # With an identity email the default is that person as the only owner;
+    # without one the caller must choose. A re-stamp keeps the existing block.
+    if opts.access is None and recopy:
+        if _parse_identity(opts.identity)[1]:
+            opts.access = "owners"
+        else:
+            raise SystemExit(
+                "ERROR: choose who may read the new well: --access open (every reader), "
+                "or --access owners with --identity \"Name <email>\" (only that owner).")
+    if opts.access == "owners" and not _parse_identity(opts.identity)[1]:
+        raise SystemExit("ERROR: --access owners needs --identity with an email (it becomes the owner).")
 
     _say(f"Initializing brain -> {target}\n")
 
@@ -1221,6 +1323,10 @@ def main(argv: list[str] | None = None) -> int:
         apply_knowledge_skeleton(target, composition)
         write_overlay_fillins(target, composition)
         drop_unpinned_engagement_trackers(target, composition)
+        write_sync_stamp(target)
+
+    # app/status.json is a copy of the template's own until recompiled from the stamped config.
+    regenerate_status(target)
 
     # Step 7a — git init + LOCAL identity, then a bootstrap commit so the build's
     # gen-activity.py (git log) has history. Done before the build; hooks are

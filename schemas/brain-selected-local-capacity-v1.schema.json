@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/brain-selected-local-capacity/v1",
+  "title": "Complete selected-local retained-content capacity",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "state",
+    "alias",
+    "budget",
+    "attachmentStaging",
+    "protection",
+    "aggregateCapacityAvailable",
+    "claimsNotMade",
+    "routeBasisSha256",
+    "checkedAt",
+    "coverage",
+    "registrationSha256",
+    "coverageBasisSha256"
+  ],
+  "properties": {
+    "format": {
+      "const": "brain-selected-local-capacity/v1"
+    },
+    "state": {
+      "enum": [
+        "ready",
+        "limit-reached"
+      ]
+    },
+    "alias": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "accounting",
+        "limitBytes",
+        "measuredBytes",
+        "reservedBytes",
+        "remainingBytes",
+        "inventoryBasisSha256"
+      ],
+      "properties": {
+        "scope": {
+          "const": "registered-brain-logical-retained-content/v1"
+        },
+        "accounting": {
+          "const": "logical-retained-content-bytes/v1"
+        },
+        "limitBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "measuredBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reservedBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "remainingBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "inventoryBasisSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "attachmentStaging": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "plaintextPermitted"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "effectively-company-wide-readable/v1"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "plaintextPermitted": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "selected-provider-encrypted/v1"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "plaintextPermitted": {
+                "const": false
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "scope": {
+          "enum": [
+            "effectively-company-wide-readable/v1",
+            "selected-provider-encrypted/v1"
+          ]
+        },
+        "plaintextPermitted": {
+          "type": "boolean"
+        }
+      }
+    },
+    "protection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profileMode",
+        "requirementsSha256",
+        "nativeScope"
+      ],
+      "properties": {
+        "profileMode": {
+          "const": "per-record"
+        },
+        "requirementsSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "nativeScope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "nativeRecordBodies",
+            "nativeHistory",
+            "nativeMetadata"
+          ],
+          "properties": {
+            "nativeRecordBodies": {
+              "const": false
+            },
+            "nativeHistory": {
+              "const": false
+            },
+            "nativeMetadata": {
+              "const": false
+            }
+          }
+        }
+      }
+    },
+    "aggregateCapacityAvailable": {
+      "const": true
+    },
+    "claimsNotMade": {
+      "type": "array",
+      "const": [
+        "physical-disk-capacity",
+        "whole-root-protection",
+        "noncooperating-external-writers",
+        "cross-store-atomicity"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "routeBasisSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "checkedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "complete",
+        "writers",
+        "refusedModes",
+        "accountedClasses"
+      ],
+      "properties": {
+        "profile": {
+          "const": "canonical-selected-local/v1"
+        },
+        "complete": {
+          "const": true
+        },
+        "writers": {
+          "type": "array",
+          "const": [
+            "native-sqlite-transactions",
+            "managed-local-blob-envelopes",
+            "studio-app-session-upload-save",
+            "protected-app-transfer-destination",
+            "owner-disabled-bundle-install",
+            "host-protected-snapshot-capture"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "refusedModes": {
+          "type": "array",
+          "const": [
+            "remote-blob-routes",
+            "other-native-drivers",
+            "installed-bundle-replacement",
+            "authority-restore-activation-cutover-resume-migrate",
+            "session-retention-deletion",
+            "unknown-private-residue",
+            "unregistered-managed-roots",
+            "unresolved-effect-debt"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "accountedClasses": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 133,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    "registrationSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "coverageBasisSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  },
+  "description": "Explicit trusted-host observation over the current adopted local scope; not a reservation, grant, physical quota, or arbitrary-writer claim."
+}

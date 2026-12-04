@@ -124,7 +124,7 @@ def validate_app_attachments(record):
                 or any(char not in "0123456789abcdef" for char in protected["contentSha256"])):
             raise StoreError("Studio App protected attachment metadata is invalid")
         expected = {"pglite-snapshot": "pglite-snapshot", "sql-fallback": "sql", "csv-fallback": "csv"}
-        if role not in expected or fmt != expected[role] or role in roles:
+        if not isinstance(role, str) or role not in expected or fmt != expected[role] or role in roles:
             raise StoreError("Studio App attachment role/format is invalid or duplicated")
         media_types = {"pglite-snapshot": {"application/octet-stream"},
                        "sql-fallback": {"application/sql", "text/plain"},

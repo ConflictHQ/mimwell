@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "well-registry-tools-v1.schema.json",
+  "title": "Well registry MCP tool contract",
+  "description": "The MCP tools a per-cluster well registry serves (ADR #608, #671): well.resolve and well.refer, and (owner decision 2026-11-17) well.traverse, well.discover and well.subscribe, which the host implements. Each tool's request is the tools/call `arguments` object and its reply is the JSON text of the tool result. A well the asker may not discover is answered exactly as an absent one (notFound), never named in a manifest or a referral. The asker's own token authorizes the call; a manifest grants no access.",
+  "$defs": {
+    "address": {"type": "string", "pattern": "^(?:(?:federation|company|domain|project|workspace|person|agent):[A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:/(?:federation|company|domain|project|workspace|person|agent):[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,7}$"},
+    "referral": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["zone", "mcp_endpoint", "manifest_hash", "ttl"],
+      "properties": {
+        "zone": {"type": "string", "minLength": 1, "description": "The registry zone that hosts the address."},
+        "mcp_endpoint": {"type": "string", "pattern": "^https://", "description": "That zone's MCP endpoint."},
+        "manifest_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "sha256 of the manifest the zone holds, hex."},
+        "ttl": {"type": "integer", "minimum": 0, "description": "Seconds a client may cache this referral."}
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address"],
+      "properties": {"address": {"$ref": "#/$defs/address"}}
+    },
+    "notFound": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["notFound"],
+      "properties": {"notFound": {"const": true}}
+    },
+    "referralReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["referral"],
+      "properties": {"referral": {"$ref": "#/$defs/referral"}}
+    },
+    "wellRef": {"type": "object", "additionalProperties": false, "required": ["address", "manifest_hash"], "properties": {"address": {"$ref": "#/$defs/address"}, "manifest_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "referral": {"$ref": "#/$defs/referral"}}, "description": "A well the asker may discover, by address and the hash of its signed manifest; a referral when another zone hosts it."},
+    "cursor": {"type": "string", "minLength": 1, "maxLength": 512},
+    "manifestReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manifest"],
+      "properties": {"manifest": {"$ref": "well-manifest-v1.schema.json"}}
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "tools"],
+  "properties": {
+    "format": {"const": "mimwell-well-registry-tools/v1"},
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["well.resolve", "well.refer"],
+      "properties": {
+        "well.resolve": {
+          "type": "object",
+          "description": "Resolve one address: the signed manifest, a referral to the zone that hosts it, or notFound.",
+          "required": ["request", "reply"],
+          "properties": {
+            "request": {"$ref": "#/$defs/request"},
+            "reply": {"oneOf": [{"$ref": "#/$defs/manifestReply"}, {"$ref": "#/$defs/referralReply"}, {"$ref": "#/$defs/notFound"}]}
+          }
+        },
+        "well.refer": {
+          "type": "object",
+          "description": "Referral only, never a manifest: which zone hosts the address.",
+          "required": ["request", "reply"],
+          "properties": {
+            "request": {"$ref": "#/$defs/request"},
+            "reply": {"oneOf": [{"$ref": "#/$defs/referralReply"}, {"$ref": "#/$defs/notFound"}]}
+          }
+        },
+        "well.traverse": {"type": "object", "required": ["request", "reply"], "description": "Walk the relationship graph from one well: its parent, children, peers or enrollments, up to `depth` hops. Only wells the asker may discover appear; a hidden well is skipped exactly as an absent one, and the walk does not continue through it.", "properties": {"request": {"type": "object", "additionalProperties": false, "required": ["address", "relation"], "properties": {"address": {"$ref": "#/$defs/address"}, "relation": {"enum": ["parent", "children", "peers", "enrollments"]}, "depth": {"type": "integer", "minimum": 1, "maximum": 8, "default": 1}, "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100}, "cursor": {"$ref": "#/$defs/cursor"}}}, "reply": {"oneOf": [{"type": "object", "additionalProperties": false, "required": ["wells"], "properties": {"wells": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["address", "manifest_hash", "relation", "depth"], "properties": {"address": {"$ref": "#/$defs/address"}, "manifest_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "referral": {"$ref": "#/$defs/referral"}, "relation": {"enum": ["parent", "children", "peers", "enrollments"]}, "depth": {"type": "integer", "minimum": 1, "maximum": 8}}}}, "next_cursor": {"$ref": "#/$defs/cursor"}}}, {"$ref": "#/$defs/notFound"}]}}},
+        "well.discover": {"type": "object", "required": ["request", "reply"], "description": "Find wells by what their signed manifest summaries say: published kinds and topics, optionally under an address prefix. Results are limited to wells the asker may discover; matching reads only the signed summary, never records.", "properties": {"request": {"type": "object", "additionalProperties": false, "properties": {"kinds": {"type": "array", "maxItems": 16, "items": {"type": "string", "minLength": 1}}, "topics": {"type": "array", "maxItems": 16, "items": {"type": "string", "minLength": 1}}, "under": {"$ref": "#/$defs/address"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}, "cursor": {"$ref": "#/$defs/cursor"}}}, "reply": {"type": "object", "additionalProperties": false, "required": ["wells"], "properties": {"wells": {"type": "array", "items": {"$ref": "#/$defs/wellRef"}}, "next_cursor": {"$ref": "#/$defs/cursor"}}}}},
+        "well.subscribe": {"type": "object", "required": ["request", "reply", "notification"], "description": "Ask to be told when a discoverable well's manifest changes: a new revision, a new manifest, or withdrawal. The subscription is the asker's own and lapses at `expires`; if the asker loses discover, notifications stop without saying why.", "properties": {"request": {"type": "object", "additionalProperties": false, "required": ["address", "events"], "properties": {"address": {"$ref": "#/$defs/address"}, "events": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["revision", "manifest", "withdrawn"]}}, "since": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"}}}, "reply": {"oneOf": [{"type": "object", "additionalProperties": false, "required": ["subscription"], "properties": {"subscription": {"type": "object", "additionalProperties": false, "required": ["id", "expires", "events"], "properties": {"id": {"type": "string", "minLength": 1}, "expires": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"}, "events": {"type": "array", "items": {"enum": ["revision", "manifest", "withdrawn"]}}}}}}, {"$ref": "#/$defs/notFound"}]}, "notification": {"type": "object", "additionalProperties": false, "required": ["subscription", "address", "event"], "properties": {"subscription": {"type": "string", "minLength": 1}, "address": {"$ref": "#/$defs/address"}, "event": {"enum": ["revision", "manifest", "withdrawn"]}, "revision": {"type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"}, "manifest_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}}}}
+      }
+    }
+  }
+}

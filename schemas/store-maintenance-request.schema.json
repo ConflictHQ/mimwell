@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "store-maintenance-request.schema.json",
+  "title": "Store maintenance CLI request",
+  "oneOf": [
+    {"type": "object", "additionalProperties": false, "required": ["format", "operation", "arguments"],
+      "properties": {"format": {"const": "store-maintenance-request/v1"}, "operation": {"const": "store.inspect"}, "arguments": {"type": "object", "maxProperties": 0}}},
+    {"type": "object", "additionalProperties": false, "required": ["format", "operation", "arguments"],
+      "properties": {"format": {"const": "store-maintenance-request/v1"}, "operation": {"const": "cache.maintain"}, "arguments": {"type": "object", "maxProperties": 0}}},
+    {"type": "object", "additionalProperties": false, "required": ["format", "operation", "arguments"],
+      "properties": {"format": {"const": "store-maintenance-request/v1"}, "operation": {"const": "snapshot.capture"}, "arguments": {"type": "object", "additionalProperties": false, "required": ["output"], "properties": {"output": {"type": "string", "minLength": 1, "maxLength": 4096}}}}},
+    {"type": "object", "additionalProperties": false, "required": ["format", "operation", "arguments"],
+      "properties": {"format": {"const": "store-maintenance-request/v1"}, "operation": {"const": "snapshot.restore"}, "arguments": {"type": "object", "additionalProperties": false, "required": ["snapshot", "output"], "properties": {"snapshot": {"type": "string", "minLength": 1, "maxLength": 4096}, "output": {"type": "string", "minLength": 1, "maxLength": 4096}}}}},
+    {"type": "object", "additionalProperties": false, "required": ["format", "operation", "arguments"],
+      "properties": {"format": {"const": "store-maintenance-request/v1"}, "operation": {"const": "migration.report"}, "arguments": {"type": "object", "maxProperties": 0}}}
+  ]
+}

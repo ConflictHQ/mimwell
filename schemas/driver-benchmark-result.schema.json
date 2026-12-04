@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "conflict:schema/driver-benchmark-result/v1",
+  "title": "Driver benchmark result",
+  "description": "Output of scripts/benchmark-drivers.py in the engine repository (#601): one benchmark-well.py run per store driver and size on a 1 vCPU / 2 GB budget. Written to the untracked proofs/out; timings are measurements of one machine at one moment, never committed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "observedAt", "engineCommit", "budget", "runs"],
+  "properties": {
+    "schema": {"const": "driver-benchmark-result/v1"},
+    "observedAt": {"type": "string"},
+    "engineCommit": {"type": ["string", "null"]},
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vcpus", "memoryMb", "cpuPinned", "memoryEnforced"],
+      "properties": {
+        "vcpus": {"type": "integer", "minimum": 1},
+        "memoryMb": {"type": "integer", "minimum": 1},
+        "cpuPinned": {"type": "boolean", "description": "Whether the benchmark process was pinned to one core (Linux only)."},
+        "memoryEnforced": {"type": "boolean", "description": "Memory is reported (peakRssMb) against memoryMb, not enforced; the Postgres container is limited by Docker."}
+      }
+    },
+    "python": {"type": "string"},
+    "platform": {"type": "string"},
+    "runs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["driver", "size", "status"],
+        "properties": {
+          "driver": {"enum": ["json", "sqlite", "d1", "postgres"], "description": "json is the files driver: the compiled graph read from app/brain.json."},
+          "size": {"enum": ["team", "department", "company"]},
+          "status": {"enum": ["ok", "skipped", "failed"]},
+          "reason": {"type": "string", "description": "Why a run was skipped (no Docker, no psycopg) or failed."},
+          "wallSeconds": {"type": "number", "minimum": 0},
+          "result": {"type": "object", "required": ["schema", "results"], "description": "The run's benchmark-result/v1 document (schemas/benchmark-result.schema.json)."}
+        }
+      }
+    }
+  }
+}

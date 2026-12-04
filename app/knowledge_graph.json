@@ -1,5 +1,5 @@
 {
-  "format": "conflict-kg/v1",
-  "nodes": [],
-  "edges": []
+ "format": "mimwell-kg/v1",
+ "nodes": [],
+ "edges": []
 }

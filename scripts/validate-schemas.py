@@ -213,11 +213,16 @@ def main() -> int:
             print(f"FAIL {rel}: schema {schema_name} not found in schemas/", file=sys.stderr)
             failures += 1
             continue
-        if not target.exists():
+        sharded = rel == "recipes/catalog.json" and (ROOT / "recipes/catalog/index.json").exists()
+        if not target.exists() and not sharded:
             print(f"skip {rel}: artifact not present (clean for a new engagement)")
             continue
         try:
-            instance = json.loads(target.read_text(encoding="utf-8"))
+            if sharded:
+                from brain_recipes import read_catalog  # the shards, assembled
+                instance = read_catalog(ROOT)
+            else:
+                instance = json.loads(target.read_text(encoding="utf-8"))
         except ValueError as exc:
             print(f"FAIL {rel}: not valid JSON — {exc}", file=sys.stderr)
             failures += 1

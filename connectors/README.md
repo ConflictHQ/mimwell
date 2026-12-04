@@ -26,7 +26,7 @@ commands validate local fixture data and do not submit it to a brain.
 
 ## Submit an independently registered export
 
-An operator first selects a private brain root, native authority alias and host
+An operator first selects a private knowledge well root, native authority alias and host
 configuration, then registers the exact namespace, local export path and SHA-256.
 Neither event fields nor client validation can create or widen that registration.
 
@@ -37,7 +37,7 @@ descriptor zero, which must match the independently registered file exactly.
 
 Go and Rust provide `validate`, `plan`, `submit`, `resume`, `status` and `replay`
 commands. Supply the same explicit host options for a submission; `submit --stdin`
-and `resume --stdin` opt into matching-stdin admission. Run a CLI from the brain
+and `resume --stdin` opt into matching-stdin admission. Run a CLI from the knowledge well
 root or supply absolute operator-selected paths so changing the working directory
 cannot select another host or export by accident.
 

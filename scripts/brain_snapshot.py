@@ -750,6 +750,15 @@ def _git(root, *args):
     return result.stdout
 
 
+def _index_patch(root, *flags):
+    """Compare the index with HEAD without letting Git reuse working files."""
+    git_dir = os.fsdecode(_git(root, "rev-parse", "--absolute-git-dir")).rstrip("\n")
+    with tempfile.TemporaryDirectory(prefix="brain-snapshot-index-") as empty:
+        return _git(empty, "--git-dir=" + git_dir, "--work-tree=" + empty, "diff",
+                    "--cached", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
+                    *flags, "HEAD", "--")
+
+
 def _git_bundle_upper_bound(root, refs):
     """Conservative pack/bundle byte bound derived from every local object size."""
     command = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
@@ -1418,11 +1427,14 @@ def _validate_plan(plan, *, bounded=False):
         raise SnapshotError("Git index flags exceed their entry-count bound")
     if any(row and (row[:1] == b"S" or row[:1].islower()) for row in flags.split(b"\0")):
         raise SnapshotError("Sparse/assume-unchanged index flags require explicit recovery before snapshotting")
-    diff = ("diff", "--cached", "--binary", "--full-index", "--no-ext-diff", "--no-textconv")
-    diff_limit = _V2_COMMAND_OUTPUT_LIMIT
-    if git(*diff, "HEAD", "--", **({"limit": diff_limit} if bounded else {})) != git(
-            *diff, "--ita-visible-in-index", "HEAD", "--",
-            **({"limit": diff_limit} if bounded else {})):
+    if bounded:
+        diff = ("diff", "--cached", "--binary", "--full-index", "--no-ext-diff", "--no-textconv")
+        hidden = git(*diff, "HEAD", "--")
+        visible = git(*diff, "--ita-visible-in-index", "HEAD", "--")
+    else:
+        hidden = _index_patch(root)
+        visible = _index_patch(root, "--ita-visible-in-index")
+    if hidden != visible:
         raise SnapshotError("Intent-to-add index entries require explicit staging before snapshotting")
     stages = git("ls-files", "--stage", "-z",
                  **({"limit": _V2_INVENTORY_OUTPUT_LIMIT} if bounded else {}))
@@ -2716,7 +2728,7 @@ def _capture_impl(plan, destination, *, fault=None, admission=None):
                 "headRef": _git(root, "rev-parse", "--symbolic-full-name", "HEAD").decode().strip(),
                 "refs": _git(root, "show-ref", "--head").decode(),
                 "indexSha256": hashlib.sha256(_git(root, "ls-files", "--stage", "-z")).hexdigest(),
-                "indexPatch": _git(root, "diff", "--cached", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "HEAD", "--")}
+                "indexPatch": _index_patch(root)}
     before = git_state()
     files = _inventory(root, authorities, exclusions)
     snapshots = [_authority_snapshot(e) for e in authorities]

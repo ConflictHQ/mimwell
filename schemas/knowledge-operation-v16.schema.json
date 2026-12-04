@@ -1,0 +1,465 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/knowledge-operation/v16",
+  "title": "Ontology branching response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "authority",
+    "operation",
+    "contract",
+    "authorization",
+    "state",
+    "native",
+    "nativeSha256",
+    "nativeWire",
+    "requestWire",
+    "requestSha256"
+  ],
+  "properties": {
+    "format": {
+      "const": "knowledge-operation/v16"
+    },
+    "authority": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "operation": {
+      "enum": [
+        "ontology.proposal.list",
+        "ontology.proposal.inspect",
+        "ontology.proposal.review",
+        "ontology.branch.list",
+        "ontology.diff",
+        "ontology.proposal.create",
+        "ontology.proposal.comment",
+        "ontology.checks.status",
+        "ontology.preview.run",
+        "ontology.branch.create",
+        "ontology.preview.status",
+        "ontology.preview.drop",
+        "ontology.rebase.status",
+        "ontology.rebase.apply",
+        "ontology.merge"
+      ]
+    },
+    "contract": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the adopted knowledge policy the proposals are judged against."
+    },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "principal",
+        "evaluatedAt",
+        "revalidatedAt"
+      ],
+      "properties": {
+        "principal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "evaluatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "revalidatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "state": {
+      "const": "completed"
+    },
+    "native": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "proposals"
+          ],
+          "properties": {
+            "format": {
+              "const": "ontology-proposal-list/v1"
+            },
+            "proposals": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "valid"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "valid": {
+                    "type": "boolean"
+                  },
+                  "status": {
+                    "enum": [
+                      "empty",
+                      "in-progress",
+                      "approved",
+                      "rejected"
+                    ]
+                  },
+                  "proposer": {
+                    "type": "string"
+                  },
+                  "base": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "tasks": {
+                    "type": "integer"
+                  },
+                  "proposalSha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "proposal",
+            "proposalSha256",
+            "receipt"
+          ],
+          "properties": {
+            "format": {
+              "const": "ontology-proposal-inspection/v1"
+            },
+            "proposal": {
+              "$ref": "ontology-proposal.schema.json"
+            },
+            "proposalSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "receipt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Signed receipt once every task is approved; the value of a Knowledge-Receipt trailer."
+            },
+            "checks": {
+              "description": "The merge-check report last stored on the proposal (#571), null when none is.",
+              "oneOf": [
+                { "type": "null" },
+                { "$ref": "ontology-merge-checks.schema.json" }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "proposal",
+            "proposalSha256",
+            "counted",
+            "receipt"
+          ],
+          "properties": {
+            "format": {
+              "const": "ontology-proposal-review/v1"
+            },
+            "proposal": {
+              "$ref": "ontology-proposal.schema.json"
+            },
+            "proposalSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "counted": {
+              "type": "boolean",
+              "description": "False when the reviewer is not a required reviewer of any targeted task: the review was recorded and changed no status."
+            },
+            "receipt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "branches"
+          ],
+          "properties": {
+            "format": {
+              "const": "ontology-branch-list/v1"
+            },
+            "branches": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ref",
+                  "commit"
+                ],
+                "properties": {
+                  "ref": {
+                    "type": "string"
+                  },
+                  "commit": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40,64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "proposal"
+          ],
+          "properties": {
+            "format": {
+              "const": "ontology-diff/v1"
+            },
+            "proposal": {
+              "$ref": "ontology-proposal.schema.json"
+            }
+          }
+        },
+        {
+          "$ref": "ontology-merge-checks.schema.json"
+        },
+        {
+          "$ref": "ontology-preview.schema.json"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "base",
+            "branch"
+          ],
+          "properties": {
+            "format": {
+              "const": "ontology-branch-create/v1"
+            },
+            "base": {
+              "type": "string"
+            },
+            "branch": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ref",
+                "commit"
+              ],
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "commit": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40,64}$"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "proposalId",
+            "status",
+            "base",
+            "branch"
+          ],
+          "properties": {
+            "format": {
+              "const": "ontology-preview-status/v1"
+            },
+            "proposalId": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{16}$"
+            },
+            "status": {
+              "enum": [
+                "current",
+                "stale",
+                "missing"
+              ]
+            },
+            "base": {
+              "$ref": "#/$defs/refState"
+            },
+            "branch": {
+              "$ref": "#/$defs/refState"
+            },
+            "preview": {
+              "description": "The preview report attached to the proposal (#572) and its sha256, null when none is attached.",
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["sha256", "report"],
+                  "properties": {
+                    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                    "report": { "$ref": "ontology-preview.schema.json" }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "format",
+            "status",
+            "conflicts"
+          ],
+          "properties": {
+            "format": {
+              "const": "ontology-rebase/v1"
+            },
+            "status": {
+              "enum": [
+                "clean",
+                "automatic",
+                "resolved",
+                "conflicts"
+              ]
+            },
+            "conflicts": {
+              "type": "array"
+            },
+            "layers": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "format",
+            "proposalId",
+            "ontologySha256",
+            "knowledgeReceipt"
+          ],
+          "properties": {
+            "format": {
+              "const": "ontology-merge-receipt/v1"
+            },
+            "proposalId": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{16}$"
+            },
+            "ontologySha256": {
+              "type": "object",
+              "required": [
+                "before",
+                "after"
+              ],
+              "properties": {
+                "before": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "after": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            },
+            "previewSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "knowledgeReceipt": {},
+            "decisions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "separateReview": {
+                    "description": "The adopted policy explicitly permits author review for this task.",
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "nativeSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nativeWire": {
+      "type": "string"
+    },
+    "requestWire": {
+      "type": "string"
+    },
+    "requestSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "$defs": {
+    "refState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "recorded",
+        "current"
+      ],
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "recorded": {
+          "type": "string"
+        },
+        "current": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

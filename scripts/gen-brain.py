@@ -77,16 +77,18 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import json_numbers as numeric_json
 import os
 import re
 from pathlib import Path
 
-from config import settings  # noqa: F401  (Phase-0 frozen config singleton)
 import build_plan
+from knowledge_paths import knowledge_excluded
 from ontology import load_registry
 from principals import principal_id
 from record_sources import deliverable_identity, deliverable_source_paths, record_slug
 from tracker_refresh import strict
+from source_adapters import _path as _source_path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "app", "brain.json")
@@ -166,7 +168,7 @@ def _load(root: str, *parts: str):
 
     try:
         with open(path, encoding="utf-8-sig") as f:
-            value = json.load(f, **({"object_pairs_hook": pairs, "parse_constant": constant} if required else {}))
+            value = numeric_json.loads(f.read(), **({"object_pairs_hook": pairs, "parse_constant": constant} if required else {}))
         if required and not isinstance(value, dict):
             raise ValueError("Brain source must be a JSON object")
         return value
@@ -270,14 +272,31 @@ _DURABILITY = {
 # ----------------------------------------------------------------------------
 
 
+def _record_id(prefix, row, title_field, by_id):
+    """A decision/question node id: the slug of its title (the original rule),
+    or of its explicit `id` when the document opts in with `"identity": "id"`
+    (stable across retitles). Opt-in, because a document that already carries
+    ids for other reasons must not have its node identities change silently.
+    Either way the slug rule applies, so "D-001" compiles to "d-001"."""
+    return prefix + _slug(str(row["id"]) if by_id and row.get("id") else row[title_field])
+
+
+def _by_id(document) -> bool:
+    return isinstance(document, dict) and document.get("identity") == "id"
+
+
 @adapter
 def decisions(root):
     src = "app/decisions.json"
     nodes, edges = [], []
-    for i, d in enumerate(_rows(_load(root, "app", "decisions.json"), "decisions")):
+    document = _load(root, "app", "decisions.json")
+    for i, d in enumerate(_rows(document, "decisions")):
         if not isinstance(d, dict) or not d.get("title"):
             continue
-        nid = "decision:" + _slug(d["title"])
+        nid = _record_id("decision:", d, "title", _by_id(document))
+        data = {k: d[k] for k in ("date", "session") if d.get(k)}
+        if d.get("sessions"):
+            data["sessions"] = sorted(set(d["sessions"]))
         nodes.append(_node(
             nid, "Decision",
             title=d.get("title"),
@@ -285,10 +304,11 @@ def decisions(root):
             source=src,
             durability=_DURABILITY.get("Decision"),
             labels=d.get("labels"),
-            data={k: d[k] for k in ("date", "session") if d.get(k)},
+            data=data,
         ))
-        if d.get("session"):
-            edges.append({"source": nid, "target": "session:" + str(d["session"]),
+        sources = ([d["session"]] if d.get("session") else []) + d.get("sessions", [])
+        for session in sorted(set(sources)):
+            edges.append({"source": nid, "target": "session:" + str(session),
                           "rel": "decided_in"})
     return nodes, edges
 
@@ -297,10 +317,11 @@ def decisions(root):
 def open_questions(root):
     src = "app/open-questions.json"
     nodes, edges = [], []
-    for d in _rows(_load(root, "app", "open-questions.json"), "questions"):
+    document = _load(root, "app", "open-questions.json")
+    for d in _rows(document, "questions"):
         if not isinstance(d, dict) or not d.get("question"):
             continue
-        nid = "question:" + _slug(d["question"])
+        nid = _record_id("question:", d, "question", _by_id(document))
         nodes.append(_node(
             nid, "OpenQuestion",
             title=d.get("question"),
@@ -414,7 +435,7 @@ def specs(root):
 
 @adapter
 def knowledge_graph(root):
-    """Mimwell/legacy conflict-kg/v1 nodes -> Concept; KG edges carried through verbatim.
+    """mimwell-kg/v1 nodes -> Concept; KG edges carried through verbatim.
 
     Multi-valued provenance (#57, item 1 — scoped to Concept nodes, the one
     kind that already carries this data): build-kg.py already aggregates
@@ -432,6 +453,24 @@ def knowledge_graph(root):
     field, not an empty one."""
     src = "app/knowledge_graph.json"
     data = _load(root, "app", "knowledge_graph.json")
+    declared = _load(root, "brain-schema.json") or {}
+    # Under a semantic registry an extracted verb must name a declared relation.
+    # knowledge/curation.json `relations` maps verbs (case-insensitive) onto
+    # declared ones. An unmapped verb keeps a declared relation of the same name
+    # only when that relation admits KG entities at both ends; otherwise it
+    # compiles to core's `other`. A renamed verb stays on the edge as
+    # data.predicate. Legacy brains (no registry) keep the verb verbatim.
+    relations = None
+    if "registry" in declared:
+        declared_edges = [e for e in declared.get("edges", []) if isinstance(e, dict) and "id" in e]
+        relations = {e["id"] for e in declared_edges}
+        admitted = {e["id"] for e in declared_edges
+                    if all(not e.get(side) or "kg-entity" in e[side] for side in ("domain", "range"))}
+        curation = _load(root, "knowledge", "curation.json") or {}
+        verb_map = {str(k).strip().casefold(): v for k, v in (curation.get("relations") or {}).items()}
+        unknown = sorted({v for v in verb_map.values() if v not in relations})
+        if unknown:
+            raise ValueError(f"knowledge/curation.json relations map to undeclared relations: {unknown}")
     nodes, edges = [], []
     for d in _rows(data, "nodes"):
         if not isinstance(d, dict) or not d.get("id"):
@@ -461,14 +500,34 @@ def knowledge_graph(root):
             continue
         edge = {"source": "kg:" + str(s), "target": "kg:" + str(t)}
         rel = e.get("rel") or e.get("type") or e.get("label")
-        if rel:
-            edge["rel"] = str(rel)
         claims = {k: v for k, v in e.items()
                   if k not in ("source", "target", "from", "to", "src", "dst", "rel", "type", "label")}
+        if rel and relations is not None:
+            verb = str(rel)
+            mapped = verb_map.get(verb.strip().casefold(), verb if verb in admitted else "other")
+            if mapped != verb:
+                claims["predicate"] = verb
+                rel = mapped
+        if rel:
+            edge["rel"] = str(rel)
         if claims:
             edge["data"] = claims
         edges.append(edge)
     return nodes, edges
+
+
+@adapter
+def parent_links(root):
+    """Declared links to entities of the parent well (app/parent_links.json, #592) -> edges marked
+    `scope: parent`. No nodes: the target is an id the parent holds, so it never resolves in this
+    brain and canonicalize() keeps the edge on its mark. The publication feed carries it to the
+    parent, which resolves it by id at intake and refuses the import when it cannot."""
+    edges = []
+    for d in _rows(_load(root, "app", "parent_links.json"), "links"):
+        if not isinstance(d, dict) or not all(isinstance(d.get(k), str) and d[k] for k in ("source", "target", "rel")):
+            continue
+        edges.append({"source": d["source"], "target": d["target"], "rel": d["rel"], "scope": "parent"})
+    return [], edges
 
 
 @adapter
@@ -1068,6 +1127,19 @@ def _knowledge_cfg(root: str) -> dict:
     return knowledge if isinstance(knowledge, dict) else {}
 
 
+class MemorySourceError(ValueError):
+    """A selected memory source cannot be read within this well."""
+
+
+def _memory_path(root: str, relative: str) -> Path:
+    if re.match(r'^[a-zA-Z]:', relative):
+        raise MemorySourceError('source adapters: source must be inside the brain')
+    try:
+        return _source_path(Path(root), relative)
+    except ValueError as exc:
+        raise MemorySourceError(str(exc)) from None
+
+
 def _memory_dirs(knowledge: dict, root: str) -> list[tuple[str, bool]]:
     """Resolve the memory source dir(s) under `root` as (rel path, recursive).
 
@@ -1079,11 +1151,11 @@ def _memory_dirs(knowledge: dict, root: str) -> list[tuple[str, bool]]:
     declared: list[tuple[str, bool]] = []
     for s in _rows(knowledge, "sources"):
         path = s.get("path") if isinstance(s, dict) else None
-        if isinstance(path, str) and path.strip("/").split("/")[-1] == MEMORY_DIR_NAME:
-            declared.append((path.strip("/"), bool(s.get("recursive"))))
+        if isinstance(path, str) and s.get("adapter", path.strip("/").split("/")[-1]) == MEMORY_DIR_NAME:
+            declared.append((path.removesuffix("/"), bool(s.get("recursive"))))
     out = []
     for rel, recursive in (declared or list(MEMORY_FALLBACK_DIRS)):
-        if os.path.isdir(os.path.join(root, *rel.split("/"))):
+        if _memory_path(root, rel).is_dir():
             out.append((rel, recursive))
     return out
 
@@ -1091,7 +1163,7 @@ def _memory_dirs(knowledge: dict, root: str) -> list[tuple[str, bool]]:
 def _memory_files(root: str, rel_dir: str, recursive: bool) -> list[str]:
     """Every markdown file under a memory dir, as repo-relative posix paths, in
     sorted order — the deterministic crawl the node ordering depends on."""
-    base = os.path.join(root, *rel_dir.split("/"))
+    base = str(_memory_path(root, rel_dir))
     found = []
     if recursive:
         def onerror(error):
@@ -1100,6 +1172,8 @@ def _memory_files(root: str, rel_dir: str, recursive: bool) -> list[str]:
 
         for dirpath, dirnames, filenames in os.walk(base, onerror=onerror):
             dirnames.sort()
+            for name in dirnames:
+                _memory_path(root, os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/"))
             for name in sorted(filenames):
                 found.append(os.path.join(dirpath, name))
     else:
@@ -1107,9 +1181,12 @@ def _memory_files(root: str, rel_dir: str, recursive: bool) -> list[str]:
             found.append(os.path.join(base, name))
     rels = []
     for full in found:
-        if not full.lower().endswith(".md") or not os.path.isfile(full):
+        if not full.lower().endswith(".md"):
             continue
-        rels.append(os.path.relpath(full, root).replace(os.sep, "/"))
+        relative = os.path.relpath(full, root).replace(os.sep, "/")
+        if not _memory_path(root, relative).is_file():
+            continue
+        rels.append(relative)
     return sorted(rels)
 
 
@@ -1160,7 +1237,7 @@ def memory(root):
             name = rel.rsplit("/", 1)[-1]
             if name.lower() in skip:
                 continue
-            if any(fnmatch.fnmatch(rel, g) for g in excluded):
+            if any(fnmatch.fnmatch(rel, g) for g in excluded) or knowledge_excluded(rel, knowledge):
                 continue
             fields, body = _frontmatter(_read_text(os.path.join(root, *rel.split("/"))))
             meta = fields.get("metadata") if isinstance(fields.get("metadata"), dict) else {}
@@ -1293,6 +1370,12 @@ def record_links(root, nodes):
     if not specs_data:
         return []
     ids = {n["id"] for n in nodes}
+    # A record with an explicit id is no longer addressable by its title slug;
+    # resolve a title citation through the compiled titles first.
+    titled = {}
+    for n in sorted(nodes, key=lambda n: n["id"]):
+        if n.get("kind") in ("Decision", "OpenQuestion") and n.get("title"):
+            titled.setdefault((n["kind"], _slug(n["title"])), n["id"])
     edges = []
     for d in specs_data:
         if not isinstance(d, dict) or not d.get("id"):
@@ -1301,8 +1384,8 @@ def record_links(root, nodes):
         for ref in (d.get("references") or []):
             if not ref:
                 continue
-            decision_id = "decision:" + _slug(ref)
-            question_id = "question:" + _slug(ref)
+            decision_id = titled.get(("Decision", _slug(ref)), "decision:" + _slug(ref))
+            question_id = titled.get(("OpenQuestion", _slug(ref)), "question:" + _slug(ref))
             if decision_id in ids:
                 edges.append({"source": nid, "target": decision_id, "rel": DERIVES_FROM_REL})
             elif question_id in ids:
@@ -1334,12 +1417,13 @@ def ownership_links(root, nodes):
     ids = {n["id"] for n in nodes}
     edges = []
 
-    for d in _rows(_load(root, "app", "decisions.json"), "decisions"):
+    decisions_document = _load(root, "app", "decisions.json")
+    for d in _rows(decisions_document, "decisions"):
         if not isinstance(d, dict) or not d.get("title") or not d.get("owner"):
             continue
         owner_id = "person:" + _slug(d["owner"])
         if owner_id in ids:
-            edges.append({"source": owner_id, "target": "decision:" + _slug(d["title"]),
+            edges.append({"source": owner_id, "target": _record_id("decision:", d, "title", _by_id(decisions_document)),
                           "rel": OWNS_REL})
 
     for d in _rows(_load(root, "specs", "manifest.json"), "items"):
@@ -1443,7 +1527,8 @@ def canonicalize(nodes: list, edges: list, join_relations=None) -> tuple[list, l
     contract.joinEdges — e.g. `implemented_in`) crosses into a realm that is
     never compiled into the brain, so its target will never resolve to a node
     by design; that is the feature, not a dangling reference, and is kept
-    rather than dropped. check-brain.py's RECONCILE gate asserts this exact
+    rather than dropped; so is a `scope: parent` edge (parent_links), whose target is an entity of
+    the parent well. check-brain.py's RECONCILE gate asserts this exact
     shape, so build() AND migrate-brain._restamp() both route through here to
     guarantee they can never drift."""
     nodes_by_id = {}
@@ -1457,7 +1542,7 @@ def canonicalize(nodes: list, edges: list, join_relations=None) -> tuple[list, l
     for e in sorted(edges, key=lambda e: (e["source"], e["target"], e.get("rel", ""))):
         if e["source"] not in nodes_by_id:
             continue
-        if e["target"] not in nodes_by_id and e.get("rel") not in join_edge_rels:
+        if e["target"] not in nodes_by_id and e.get("rel") not in join_edge_rels and e.get("scope") != "parent":
             continue
         key = (e["source"], e["target"], e.get("rel", ""))
         if key in seen:
@@ -1558,6 +1643,8 @@ def build(root: str) -> dict:
             continue
         try:
             ns, es = fn(root)
+        except MemorySourceError:
+            raise
         except Exception:
             if registry is not None or strict():
                 raise
@@ -1577,6 +1664,11 @@ def build(root: str) -> dict:
         registry.validate_records(nodes, edges)
     join_relations = registry.joins if registry is not None else None
     nodes, edges = canonicalize(nodes, edges, join_relations)
+    if "collectionAuthority" in (declared.get("brain") or {}):
+        from collection_authority import refuse_legacy_records
+        refuse_legacy_records(declared, nodes)
+    if registry is not None:
+        edges.extend(registry.compile_extension_links(nodes))
     for fn in LINKERS:
         try:
             edges.extend(fn(root, nodes))
@@ -1604,10 +1696,14 @@ def build(root: str) -> dict:
 
 
 def main():
+    # The CLI validates its installation's configuration. Library build(root)
+    # reads only the supplied well; a packaged compiler need not contain one.
+    from config import settings  # noqa: F401
+
     graph = build(ROOT)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
-        json.dump(graph, f, indent=1)
+        f.write(numeric_json.dumps(graph, indent=1))
     print(f"Wrote {OUT}: {len(graph['nodes'])} node(s), "
           f"{len(graph['edges'])} edge(s) from {len(ADAPTERS)} adapter(s) "
           f"+ {len(LINKERS)} linker(s)")

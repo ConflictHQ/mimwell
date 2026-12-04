@@ -35,6 +35,8 @@ import mimetypes
 import os
 from pathlib import Path
 
+from knowledge_paths import knowledge_excluded
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "app" / "assets.json"
 CONFIG = ROOT / "client.config.json"
@@ -141,6 +143,8 @@ def walk_filesystem(skip_names: set[str]) -> dict[str, dict]:
             if not f.is_file() or not is_indexable(f.name, skip_names):
                 continue
             rel = f.relative_to(ROOT).as_posix()
+            if knowledge_excluded(rel, _knowledge()):
+                continue
             out.setdefault(rel, fs_entry(rel))
     return out
 

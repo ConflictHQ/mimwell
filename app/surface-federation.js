@@ -68,7 +68,9 @@
   function list(items) {
     return items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1];
   }
-  var SIGNED_FIELDS = ['parent', 'publishes', 'audience', 'expires', 'withdrawn', 'issued'];
+  var SIGNED_FIELDS = ['parent', 'publishes', 'audience', 'expires', 'withdrawn', 'issued', 'ceiling'];
+  // Signed only when the entry has one, as federation_enrollment._signed_keys does (#606).
+  var OPTIONAL_FIELDS = ['ceiling'];
   function canon(v) {
     if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
     if (v && typeof v === 'object') {
@@ -80,7 +82,7 @@
     var subtle = global.crypto && global.crypto.subtle;
     if (!subtle || typeof TextEncoder === 'undefined') return Promise.resolve(null);
     var fields = {};
-    SIGNED_FIELDS.forEach(function (k) { fields[k] = e[k]; });
+    SIGNED_FIELDS.forEach(function (k) { if (OPTIONAL_FIELDS.indexOf(k) < 0 || k in e) fields[k] = e[k]; });
     return subtle.digest('SHA-256', new TextEncoder().encode(canon(fields) + '\n')).then(function (buf) {
       var hex = Array.prototype.map.call(new Uint8Array(buf), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
       return hex === e.signature.digest;
@@ -116,7 +118,7 @@
             esc((e.audience || []).join(', ') || 'no one') +
             (e.expires == null ? ', with no expiry.' : ', until ' + esc(String(e.expires).slice(0, 10)) + '.');
         return '<p class="ks-note">' + states[i] + ' ' + sentence + '</p>';
-      }).join('') : '<p class="ks-note">You share nothing with any parent brain. To share, add an entry under federation.enrollments and sign it.</p>';
+      }).join('') : '<p class="ks-note">You share nothing with any parent knowledge well. To share, add an entry under federation.enrollments and sign it.</p>';
       return '<div class="ks-section">What I share, with whom</div><div class="ks-card">' + body +
         '<p class="ks-note">Kinds you withhold and restricted files never leave, whatever is listed here.</p></div>';
     });
@@ -142,7 +144,7 @@
       }
       if (config.portal && Object.prototype.hasOwnProperty.call(config.portal, 'federationNavigation')) {
         var subtitle = document.querySelector('.page-subtitle');
-        if (subtitle) subtitle.textContent = 'Explore visible brains, their source identities, relationships and alternate paths.';
+        if (subtitle) subtitle.textContent = 'Explore visible knowledge wells, their source identities, relationships and alternate paths.';
         var nav = document.createElement('div');
         nav.innerHTML = '<p class="ks-state">Loading navigation…</p>';
         host.innerHTML = '';
@@ -165,14 +167,14 @@
     }).then(function (m) {
       if (m === false) return;
       if (!m) {
-        host.innerHTML = '<div class="ks-state"><div class="ks-state-title">No manifest</div><div>Run <span class="ks-mono">make manifest</span> to compile this brain\'s self-description.</div></div>';
+        host.innerHTML = '<div class="ks-state"><div class="ks-state-title">No manifest</div><div>Run <span class="ks-mono">make manifest</span> to compile this knowledge well\'s self-description.</div></div>';
         return sharingInto(host, cfg);
       }
       var children = (m.federation || {}).children || [];
-      host.innerHTML = manifestCards(m, 'This brain — ' + ((m.identity || {}).name || (m.identity || {}).id || ''));
+      host.innerHTML = manifestCards(m, 'This knowledge well — ' + ((m.identity || {}).name || (m.identity || {}).id || ''));
       sharingInto(host, cfg);
       if (!children.length) {
-        host.insertAdjacentHTML('beforeend', '<p class="ks-note">No child brains declared (federation.children). A metarepo lists its sub-brains there; each child\'s manifest renders below.</p>');
+        host.insertAdjacentHTML('beforeend', '<p class="ks-note">No child knowledge wells declared (federation.children). A metarepo lists its sub-wells there; each child\'s manifest renders below.</p>');
         return;
       }
       return Promise.all(children.map(function (c) {

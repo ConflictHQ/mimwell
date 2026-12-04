@@ -18,15 +18,22 @@ import stat
 from context_host import decode
 from ontology import Registry
 from brain_upgrade import OBLIGATIONS
+from stable_read import StableReadError, read_stable
+from stable_read import _identity as _identity
 
 MAX_FILE = 1024 * 1024
 MAX_TOTAL = 4 * 1024 * 1024
 MAX_INTENT = 128 * 1024
 ROOT = Path(__file__).resolve().parents[1]
-VALIDATION_PATHS = ('scripts/ontology_source_proposal.py', 'scripts/compose-schema.py', 'scripts/ontology.py',
+VALIDATION_PATHS = ('scripts/ontology_source_proposal.py', 'scripts/stable_read.py', 'scripts/compose-schema.py', 'scripts/ontology.py', 'scripts/json_numbers.py',
                     'scripts/context_host.py', 'scripts/brain_upgrade.py',
+                    'scripts/ontology-propose.py', 'scripts/ontology_git.py', 'scripts/check-properties.py',
+                    'scripts/markings.py', 'schemas/kind-properties.schema.json',
                     'schemas/brain-node.schema.json', 'schemas/brain-edge.schema.json',
                     'schemas/brain-envelope.schema.json', 'schemas/evidence.schema.json')
+KIND_FIELDS = frozenset(('title', 'description', 'class', 'source', 'mutability', 'node', 'idPrefixes', 'page',
+                        'artifact', 'storage', 'adapter', 'payloadSchema', 'properties', 'marking', 'markings',
+                        'clock', 'outcome', 'durability'))
 
 
 class SourceProposalError(ValueError):
@@ -38,52 +45,24 @@ def _require(value, message):
         raise SourceProposalError(message)
 
 
-def _identity(info):
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
-            info.st_ctime_ns, info.st_mode, info.st_uid, info.st_nlink)
-
-
 def _stable(path, cap=MAX_FILE, *, trusted=False):
-    """Read one source by nofollow component FDs and stable opened/named identity."""
-    path = Path(path).absolute()
-    descriptor = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
     try:
-        for component in path.parts[1:-1]:
-            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
-            os.close(descriptor)
-            descriptor = child
-        name = path.parts[-1]
-        before = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-        _require(stat.S_ISREG(before.st_mode) and before.st_uid in ((0, os.geteuid()) if trusted else (os.geteuid(),)) and
-                 before.st_nlink == 1 and not before.st_mode & 0o022 and before.st_size <= cap,
-                 'Source must be bounded, owned, regular, single-link and not group/other writable')
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=descriptor)
-        try:
-            _require(_identity(os.fstat(fd)) == _identity(before), 'Source replaced before open')
-            chunks, remaining = [], before.st_size + 1
-            while remaining:
-                chunk = os.read(fd, min(remaining, 65536))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                remaining -= len(chunk)
-            raw = b''.join(chunks)
-            _require(len(raw) == before.st_size and _identity(os.fstat(fd)) == _identity(before),
-                     'Source changed during read')
-        finally:
-            os.close(fd)
-        _require(_identity(os.stat(name, dir_fd=descriptor, follow_symlinks=False)) == _identity(before),
-                 'Source name changed during read')
-        return raw, {'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest(),
-                     'mode': stat.S_IMODE(before.st_mode)}
-    finally:
-        os.close(descriptor)
+        return read_stable(path, cap=cap, trusted=trusted)
+    except StableReadError as error:
+        raise SourceProposalError(str(error)) from error
 
 
 def _composer():
     # Trusted installed engine code only; never import a module from inspected root.
     path = ROOT / 'scripts/compose-schema.py'
     spec = importlib.util.spec_from_file_location('_mimwell_ontology_source_composer', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _installed_script(name):
+    spec = importlib.util.spec_from_file_location('_mimwell_source_' + name.replace('-', '_'), ROOT / 'scripts' / name)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -153,38 +132,103 @@ def _spans(text):
     return root
 
 
-def _patch_source(raw, candidate, append, revision):
+def kind_editing_options(documents, raws, names, registry, patchable):
+    """Native source lineage and exact selected field literals, without client inference."""
+    texts = {name: raws[name].decode('utf-8') for name in names}
+    trees = {name: _spans(texts[name]) for name in names}
+
+    def fields(name, node):
+        return {key: texts[name][value['start']:value['end']] for key, value in node.get('properties', {}).items()
+                if key in KIND_FIELDS}
+
+    owners = {}
+    for name in names:
+        nodes = trees[name]['properties'].get('kinds', {}).get('items', [])
+        for index, kind in enumerate(documents[name].get('kinds') or []):
+            owners[kind['id']] = (name, index, nodes[index])
+    rows = []
+    for identity, kind in registry.kinds.items():
+        owner, index, node = owners[identity]
+        own_fields = fields(owner, node)
+        effective = dict(own_fields)
+        patches = {}
+        for name in names[1:]:
+            patch = trees[name]['properties'].get('patches', {}).get('properties', {}).get(identity)
+            if patch is not None:
+                patches[name] = fields(name, patch)
+                effective.update(patches[name])
+        targets = []
+        for name in names:
+            if name == owner:
+                targets.append({'layer': name, 'mode': 'declaration', 'fields': sorted(KIND_FIELDS),
+                    'supportedChanges': ['patch-kind', 'deprecate-kind'], 'fieldWires': own_fields})
+            elif names.index(owner) < names.index(name):
+                targets.append({'layer': name, 'mode': 'overlay', 'fields': list(patchable),
+                    'supportedChanges': ['patch-kind'], 'fieldWires': patches.get(name, {})})
+        deprecated = node.get('properties', {}).get('deprecated')
+        rows.append({'id': identity, 'title': kind.get('title') if isinstance(kind.get('title'), str) else identity,
+            'ownerLayer': owner, 'ownerIndex': index, 'identityConvention': registry.id_conventions[identity],
+            'fieldWires': effective, 'targets': targets,
+            'deprecatedWire': texts[owner][deprecated['start']:deprecated['end']] if deprecated else None})
+    return {'format': 'ontology-kind-source-editing/v1', 'kinds': rows}
+
+
+def _patch_source(raw, candidate, append, revision, replacements=None, literal_values=None):
     """Change only selected syntax spans; preserve opaque unrelated JSON bytes."""
     text = raw.decode('utf-8')
     tree = _spans(text)
     rev = tree['properties']['revision']
     edits = [(rev['start'], rev['end'], json.dumps(revision))]
     insertions = {}
-    for path, values in append.items():
-        at, data, index = tree, candidate, 0
-        while index < len(path):
-            part = path[index]
+    ancestors = {}
+    literal_values = literal_values or {}
+
+    def encode(value, path):
+        if path in literal_values:
+            return literal_values[path]
+        if any(key[:len(path)] == path for key in literal_values):
+            if isinstance(value, dict):
+                return '{' + ','.join(json.dumps(key, ensure_ascii=False) + ':' + encode(child, (*path, key))
+                                      for key, child in value.items()) + '}'
+            if isinstance(value, list):
+                return '[' + ','.join(encode(child, (*path, index)) for index, child in enumerate(value)) + ']'
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+    def locate(path):
+        at, data = tree, candidate
+        for step, part in enumerate(path):
             children = at.get('items') if isinstance(part, int) else at.get('properties', {})
             exists = (isinstance(children, list) and 0 <= part < len(children)
                       if isinstance(part, int) else part in children)
             if not exists:
+                if 'properties' not in at and text[at['start']:at['end']] == 'null' and isinstance(data, dict):
+                    ancestors[at['start'], at['end']] = encode(data, path[:step])
+                    return None
                 _require(not isinstance(part, int) and 'properties' in at, 'Unsupported insertion path')
                 value = data[part]
-                insertions.setdefault(at['end'] - 1, {'count': len(at['properties']), 'rows': []})['rows'].append((part, value))
-                break
+                insertions.setdefault(at['end'] - 1, {'count': len(at['properties']), 'rows': []})['rows'].append((part, value, path[:step + 1]))
+                return None
             at = children[part]
             data = data[part]
-            index += 1
-        else:
+        return at
+
+    for path, values in append.items():
+        at = locate(path)
+        if at is not None:
             _require('items' in at, 'Proposal target is not an array')
-            encoded = ','.join(json.dumps(value, ensure_ascii=False, allow_nan=False) for value in values)
+            encoded = ','.join(encode(value, (*path, len(at['items']) + index)) for index, value in enumerate(values))
             edits.append((at['end'] - 1, at['end'] - 1, (',' if at['items'] else '') + encoded))
+    for path, value in (replacements or {}).items():
+        at = locate(path)
+        if at is not None:
+            edits.append((at['start'], at['end'], encode(value, path)))
     for position, item in insertions.items():
         # Multiple missing id-convention children may share their first missing ancestor.
-        unique = dict(item['rows'])
-        content = ','.join(json.dumps(key) + ':' + json.dumps(value, ensure_ascii=False, allow_nan=False)
-                           for key, value in unique.items())
+        unique = {key: (value, path) for key, value, path in item['rows']}
+        content = ','.join(json.dumps(key) + ':' + encode(value, path)
+                           for key, (value, path) in unique.items())
         edits.append((position, position, (',' if item['count'] else '') + content))
+    edits.extend((start, end, value) for (start, end), value in ancestors.items())
     for start, end, replacement in sorted(edits, reverse=True):
         text = text[:start] + replacement + text[end:]
     result = text.encode('utf-8')
@@ -193,7 +237,17 @@ def _patch_source(raw, candidate, append, revision):
 
 
 def prepare(root, layer, intent, next_revision):
-    """Validate additive definitions and return a source-bound proposal, not approval."""
+    """Validate typed definitions and return a source-bound proposal, not approval."""
+    propose = _installed_script('ontology-propose.py')
+
+    def exact_json(raw):
+        decode(raw)
+        return json.loads(raw, parse_float=propose.SourceDecimal)
+
+    intent_wire = intent if isinstance(intent, str) else None
+    if intent_wire is not None:
+        _require(len(intent_wire.encode('utf-8')) <= MAX_INTENT, 'Source intent exceeds bound')
+        intent = exact_json(intent_wire.encode('utf-8'))
     root = Path(root).absolute()
     _require(root.resolve(strict=True) == root, 'Inspected root must be normalized and nonsymlinked')
     _require(isinstance(intent, dict) and set(intent) == {
@@ -220,7 +274,7 @@ def prepare(root, layer, intent, next_revision):
         raw, row = _stable(root / relative)
         total += len(raw)
         _require(total <= MAX_TOTAL, 'Source closure exceeds four MiB')
-        document = decode(raw)
+        document = exact_json(raw)
         _require(isinstance(document, dict) and document.get('overlay') == name, 'Invalid selected source layer')
         documents[name], raws[name], pins[relative] = document, raw, row
     validation = {}
@@ -234,14 +288,49 @@ def prepare(root, layer, intent, next_revision):
     registry = Registry(before)
     _require(intent['expectedOntologySha256'] == registry.binding()['sha256'], 'Ontology source changed')
     original = documents[layer]
-    _require(_revision(next_revision)[:2] > _revision(original.get('revision'))[:2],
-             'Additive vocabulary/kind proposals require a newer minor or major source revision')
+    original_revision, revision = _revision(original.get('revision')), _revision(next_revision)
+    _require(revision > original_revision, 'A newer source semantic revision is required')
     changes = intent['changes']
     _require(isinstance(changes, list) and 1 <= len(changes) <= 64, 'Expected bounded typed source changes')
     candidate = deepcopy(original)
     candidate['revision'] = next_revision
     append = {}
-    for change in changes:
+    replacements, changed_kinds, literal_values = {}, set(), {}
+    change_nodes = _spans(intent_wire)['properties']['changes']['items'] if intent_wire is not None else []
+    owners = {kind['id']: (name, index) for name, document in documents.items()
+              for index, kind in enumerate(document.get('kinds', []))}
+
+    def change_kind(identity, fields, *, deprecate=False, field_nodes=None):
+        _require(isinstance(identity, str) and identity in registry.kinds and identity in owners,
+                 'Select an existing declared kind')
+        owner, index = owners[identity]
+        if owner == layer:
+            path = ('kinds', index)
+            row = candidate['kinds'][index]
+        else:
+            _require(not deprecate, 'Select the source layer that actually owns this kind')
+            _require(names.index(owner) < names.index(layer) and set(fields) <= set(composer.PATCHABLE),
+                     'Only native patchable fields on a kind from an earlier layer may be changed here')
+            path = ('patches', identity)
+            if candidate.get('patches') is None:
+                candidate['patches'] = {}
+            row = candidate.setdefault('patches', {}).setdefault(identity, {})
+        for key, value in fields.items():
+            selected = (*path, key)
+            _require(selected not in replacements, 'A source intent repeats a kind field')
+            replacements[selected] = deepcopy(value)
+            if field_nodes is not None:
+                node = field_nodes[key]
+                literal_values[selected] = intent_wire[node['start']:node['end']]
+            row[key] = deepcopy(value)
+        changed_kinds.add(identity)
+
+    def preserve_literal(key, path):
+        if intent_wire is not None:
+            node = change_nodes[change_index]['properties'][key]
+            literal_values[path] = intent_wire[node['start']:node['end']]
+
+    for change_index, change in enumerate(changes):
         _require(isinstance(change, dict), 'Invalid typed source change')
         if change.get('op') == 'add-term':
             _require(set(change) == {'op', 'term'} and isinstance(change['term'], dict), 'Invalid term proposal')
@@ -251,6 +340,7 @@ def prepare(root, layer, intent, next_revision):
                      term['id'] not in registry.terms, 'New term requires a fresh identity and definition')
             candidate.setdefault('taxonomy', []).append(term)
             append.setdefault(('taxonomy',), []).append(term)
+            preserve_literal('term', ('taxonomy', len(candidate['taxonomy']) - 1))
         elif change.get('op') == 'add-aliases':
             _require(set(change) == {'op', 'term', 'aliases'} and isinstance(change['aliases'], list) and
                      1 <= len(change['aliases']) <= 64 and all(_text(value) for value in change['aliases']),
@@ -269,11 +359,12 @@ def prepare(root, layer, intent, next_revision):
                      'Invalid kind proposal')
             kind = deepcopy(change['kind'])
             _require(_text(kind.get('id')) and re.fullmatch(r'[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+', kind['id']) and
-                     kind['id'] not in registry.kinds and isinstance(kind.get('payloadSchema'), dict) and
+                     kind['id'] not in registry.kinds and isinstance(kind.get('payloadSchema'), (dict, bool)) and
                      change['idConvention'] in before['contract']['idConventions'],
                      'New kinds require a fresh namespaced identity, actual payload schema and declared identity convention')
             candidate.setdefault('kinds', []).append(kind)
             append.setdefault(('kinds',), []).append(kind)
+            preserve_literal('kind', ('kinds', len(candidate['kinds']) - 1))
             candidate.setdefault('idConventions', {}).setdefault(change['idConvention'], []).append(kind['id'])
             append.setdefault(('idConventions', change['idConvention']), []).append(kind['id'])
         elif change.get('op') == 'add-edge':
@@ -284,24 +375,58 @@ def prepare(root, layer, intent, next_revision):
                      for side in ('domain', 'range')), 'New relations require a fresh namespaced id and explicit domain/range')
             candidate.setdefault('edges', []).append(edge)
             append.setdefault(('edges',), []).append(edge)
+            preserve_literal('edge', ('edges', len(candidate['edges']) - 1))
+        elif change.get('op') == 'patch-kind':
+            fields = change.get('fields')
+            _require(set(change) == {'op', 'kind', 'fields'} and isinstance(fields, dict) and fields
+                     and set(fields) <= KIND_FIELDS, 'Invalid or unsupported kind fields')
+            _require(all(_text(fields[key]) for key in ('title', 'description') if key in fields),
+                     'Kind title and description must be non-empty text')
+            _require('payloadSchema' not in fields or isinstance(fields['payloadSchema'], (dict, bool)),
+                     'Kind payloadSchema must be an object or boolean schema')
+            change_kind(change['kind'], fields, field_nodes=(
+                change_nodes[change_index]['properties']['fields']['properties'] if intent_wire is not None else None))
+        elif change.get('op') == 'deprecate-kind':
+            _require(set(change) == {'op', 'kind', 'since', 'replacedBy'} and
+                     (change['replacedBy'] is None or _text(change['replacedBy'])), 'Invalid kind deprecation')
+            _revision(change['since'])
+            change_kind(change['kind'], {'deprecated': {'since': change['since'], 'replacedBy': change['replacedBy']}},
+                        deprecate=True)
         else:
-            raise SourceProposalError('Unsupported source change; removals and identity/meaning migrations use the full upgrade workflow')
+            raise SourceProposalError('Unsupported source change; removals and identity convention migrations use the full upgrade workflow')
     updated = {**documents, layer: candidate}
     try:
         after = composer.compose(base, overlays, _load_layer=lambda name: deepcopy(updated[name]))
     except composer.CompositionError as exc:
         raise SourceProposalError(str(exc)) from None
-    target = Registry(after)
+    try:
+        target = Registry(after)
+        property_errors = _installed_script('check-properties.py').check(after)
+        _require(not property_errors, 'Invalid typed properties: ' + '; '.join(property_errors[:5]))
+    except (ValueError, TypeError, KeyError) as exc:
+        raise SourceProposalError(str(exc)) from None
     for category in ('kinds', 'edges'):
         old_rows, new_rows = getattr(registry, category), getattr(target, category)
-        _require(all(value == new_rows[key] for key, value in old_rows.items()), 'Existing declarations must remain unchanged')
+        _require(all(key in new_rows and (category == 'kinds' and key in changed_kinds or value == new_rows[key])
+                     for key, value in old_rows.items()), 'Untargeted declarations must remain unchanged')
+    _require(all(target.id_conventions[key] == value for key, value in registry.id_conventions.items()),
+             'Existing identity conventions must remain unchanged')
     for identity, value in registry.terms.items():
         observed = target.terms[identity]
         _require({k: v for k, v in value.items() if k != 'aliases'} ==
                  {k: v for k, v in observed.items() if k != 'aliases'} and
                  set(value.get('aliases', [])) <= set(observed.get('aliases', [])),
                  'Existing term identity/meaning cannot be rewritten by this additive proposal')
-    proposed_raw = _patch_source(raws[layer], candidate, append, next_revision)
+    tasks = propose.diff_registries(
+        {'composed': before, 'layers': documents}, {'composed': after, 'layers': updated})
+    _require(tasks, 'The source intent makes no effective definition changes')
+    rank = {'patch': 0, 'minor': 1, 'major': 2}
+    change_class = max((task['semver']['class'] for task in tasks), key=rank.get)
+    sufficient = (revision[0] > original_revision[0] if change_class == 'major' else
+                  revision[:2] > original_revision[:2] if change_class == 'minor' else revision > original_revision)
+    _require(sufficient, 'A native ' + change_class + ' change requires a newer ' + change_class +
+             (' or major source revision' if change_class == 'minor' else ' source revision'))
+    proposed_raw = _patch_source(raws[layer], candidate, append, next_revision, replacements, literal_values)
     relative = 'profiles/' + layer + '.json'
     diff = []
     for line in difflib.unified_diff(raws[layer].decode().splitlines(True), proposed_raw.decode().splitlines(True),
@@ -316,9 +441,12 @@ def prepare(root, layer, intent, next_revision):
               'intentSha256': hashlib.sha256(json.dumps(intent, sort_keys=True, separators=(',', ':'),
                                                        ensure_ascii=False, allow_nan=False).encode()).hexdigest(),
               'reason': intent['reason'], 'evidenceClaims': intent['evidence'],
+              'changeClass': change_class,
               'requiredReview': sorted(set(OBLIGATIONS['ontologyLayer'] + OBLIGATIONS['term'] +
                                           OBLIGATIONS['kind'] + OBLIGATIONS['edge'])),
-              'compatibility': 'additive structural validation only; actual records/policy/consumers require separate conformance',
+              'compatibility': ('native ' + change_class + ' source structural validation only' if changed_kinds else
+                                'additive structural validation only') +
+                               '; actual records/policy/consumers require separate conformance',
               'writer': 'normal-source-Git-review-workflow', 'approval': None, 'adopted': False,
               'nativeMutations': False, 'ordinaryTermRecords': 'use their declared record/file writer; not this Registry-definition route'}
     verify_current(root, report)

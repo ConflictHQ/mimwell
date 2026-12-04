@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ontology-proposal.schema.json",
+  "title": "Ontology proposal (#570)",
+  "description": "A typed diff of the composed registry between two git refs, as review tasks keyed by registry id. Produced by scripts/ontology-propose.py. Carries no clock; the same two refs give the same bytes.",
+  "type": "object",
+  "required": ["format", "id", "base", "branch", "reviewers", "status", "tasks"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "ontology-proposal/v1" },
+    "id": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
+    "base": { "$ref": "#/$defs/side" },
+    "branch": { "$ref": "#/$defs/side" },
+    "reviewers": {
+      "description": "Reviewers the proposal names. Empty means no reviewer list was supplied. Once sealed for review (ontology_proposal_review.py) it is the union of the tasks' required reviewers from policy.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "status": { "enum": ["empty", "in-progress", "approved", "rejected"] },
+    "exactNumbers": { "const": true, "description": "The proposal compared numbers from committed source literals." },
+    "tasks": { "type": "array", "items": { "$ref": "#/$defs/task" } },
+    "proposer": {
+      "description": "Who proposed. Set when the proposal is sealed for review; the proposer cannot approve or reject.",
+      "type": "string",
+      "minLength": 1
+    },
+    "layers": {
+      "description": "Protected layers the tasks touch: raw sha256 of the layer file at the base and branch commits (null when absent).",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["resource", "beforeSha256", "afterSha256"],
+        "additionalProperties": false,
+        "properties": {
+          "resource": { "type": "string" },
+          "beforeSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+          "afterSha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }
+        }
+      }
+    },
+    "migrationPlan": {
+      "description": "The plan a major proposal needs, attached when the merge checks run (ontology-merge.py takes it beside the sealed proposal; it is not part of the seal). Check 4 of ontology-merge-checks.py validates it against ontology-migration-plan.schema.json and says what is wrong with it.",
+      "type": "object"
+    },
+    "threads": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "task",
+          "openedOn",
+          "messages",
+          "state",
+          "changedBy",
+          "changedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "task": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "openedOn": {
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+          },
+          "messages": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "author",
+                "at",
+                "text",
+                "requiredReviewer"
+              ],
+              "properties": {
+                "author": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                },
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                },
+                "requiredReviewer": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "state": {
+            "enum": [
+              "open",
+              "resolved"
+            ]
+          },
+          "changedBy": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "changedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    },
+    "reviews": {
+      "description": "Every review given, in order. counted is true only when the reviewer is in the task's required reviewers; an uncounted review never changes a status.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["task", "reviewer", "decision", "counted", "comment"],
+        "additionalProperties": false,
+        "properties": {
+          "task": { "type": "string" },
+          "reviewer": { "type": "string" },
+          "decision": { "enum": ["approve", "reject", "comment"] },
+          "counted": { "type": "boolean" },
+          "comment": { "type": ["string", "null"] }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "side": {
+      "type": "object",
+      "required": ["ref", "commit", "registrySha256"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": { "type": "string", "minLength": 1 },
+        "commit": { "type": "string", "pattern": "^[a-f0-9]{40,64}$" },
+        "registrySha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      }
+    },
+    "task": {
+      "type": "object",
+      "required": ["id", "status", "reviewer", "change", "section", "registryId", "layer", "semver"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["in-progress", "approved", "rejected"] },
+        "reviewer": { "type": ["string", "null"] },
+        "change": { "enum": ["added", "removed", "deprecated", "changed"] },
+        "section": {
+          "enum": ["kind", "payload-schema", "property", "id-convention", "edge", "taxonomy",
+                   "context-recipe"]
+        },
+        "registryId": { "type": "string", "minLength": 1 },
+        "layer": { "type": "string", "minLength": 1 },
+        "semver": {
+          "type": "object",
+          "required": ["class", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "class": { "enum": ["patch", "minor", "major"] },
+            "reason": { "type": "string", "minLength": 1 }
+          }
+        },
+        "separateReview": {
+          "type": "boolean",
+          "description": "False when the adopted layer policy allows an eligible proposer to review. Omitted when separate review is required."
+        },
+        "requiredReviewers": {
+          "description": "Reviewers from the reviewer grant of the scope that protects the task's layer; empty when the layer is not protected (the task cannot be approved).",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "before": {},
+        "after": {},
+        "beforeWire": { "type": "string", "minLength": 1, "description": "Exact JSON for the prior definition when its numeric literals need preserving." },
+        "afterWire": { "type": "string", "minLength": 1, "description": "Exact JSON for the proposed definition when its numeric literals need preserving." }
+      },
+      "dependentRequired": { "beforeWire": ["before"], "afterWire": ["after"] }
+    }
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "kind-properties.schema.json",
+  "title": "Typed properties declared on a kind (#588)",
+  "description": "The optional `properties`, `marking`, `markings`, `clock` and `outcome` additions to a kind declaration in brain-schema.json. A kind that declares none stays valid. Checked by scripts/check-properties.py.",
+  "type": "object",
+  "properties": {
+    "properties": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "type"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "type": { "enum": ["string", "number", "boolean", "date", "enum", "reference", "money"] },
+          "values": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "marking": { "enum": ["public", "internal", "confidential", "client-restricted"] }
+        },
+        "if": { "properties": { "type": { "const": "enum" } } },
+        "then": { "required": ["values"] },
+        "additionalProperties": false
+      }
+    },
+    "marking": {
+      "description": "The kind's default marking: it covers every property that has no marking of its own.",
+      "enum": ["public", "internal", "confidential", "client-restricted"]
+    },
+    "markings": {
+      "description": "Marking by property name, for a property declared in `properties`.",
+      "type": "object",
+      "additionalProperties": { "enum": ["public", "internal", "confidential", "client-restricted"] }
+    },
+    "clock": {
+      "description": "The declared `date` property that says when a record of this kind happened (#935). A kind without one has no clock.",
+      "type": "string",
+      "minLength": 1
+    },
+    "outcome": {
+      "description": "The declared `enum` property that records how a record of this kind turned out, and which of its values are final (#935).",
+      "type": "object",
+      "required": ["property", "terminal"],
+      "properties": {
+        "property": { "type": "string", "minLength": 1 },
+        "terminal": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } },
+        "derivedFrom": {
+          "description": "Declared properties the outcome was computed from. They give the outcome away, so a consumer that learns to predict it must not read them.",
+          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -310,7 +310,11 @@ def validate_component_options(record, *, embedded_schema=None, embedded_enabled
     if record.get("kind") != "studio.component":
         return
     definition = record.get("content", {}).get("data", {}).get("definition", {})
+    if not isinstance(definition, dict):
+        raise ValueError("Studio Component options do not match its declared display type")
     kind, options = definition.get("type"), definition.get("options", {})
+    if not isinstance(kind, str) or not isinstance(options, dict):
+        raise ValueError("Studio Component options do not match its declared display type")
     fields = {
         "table": {"pageSize", "columns"},
         "chart": {"chartType", "category", "series"},

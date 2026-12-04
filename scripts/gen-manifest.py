@@ -44,9 +44,11 @@ from __future__ import annotations
 import datetime
 import json
 import os
+from pathlib import Path
 import subprocess
 
-from config import settings
+import kind_map
+from config import load_for_root, settings
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "app", "brain-manifest.json")
@@ -158,12 +160,12 @@ def template_sync(stamp: dict) -> str | None:
     return upstream if isinstance(upstream, str) and upstream else None
 
 
-def _git(*args: str) -> str | None:
+def _git(*args: str, root: str | Path | None = None) -> str | None:
     """Run a git command at ROOT; None when git is unavailable or the command
     fails (no repo, shallow clone, not installed)."""
     try:
         out = subprocess.run(
-            ("git", "-C", ROOT) + args,
+            ("git", "-C", ROOT if root is None else root) + args,
             capture_output=True, text=True, check=True,
         )
     except (OSError, subprocess.CalledProcessError):
@@ -171,7 +173,7 @@ def _git(*args: str) -> str | None:
     return out.stdout.strip()
 
 
-def canon_paths(schema: dict) -> list[str]:
+def canon_paths(schema: dict, root: str | Path | None = None) -> list[str]:
     """Repo-relative paths that hold CANON, derived from the ontology rather
     than hardcoded.
 
@@ -191,10 +193,10 @@ def canon_paths(schema: dict) -> list[str]:
                 paths.add(item)
         if kind.get("artifact"):
             paths.add(kind["artifact"])
-    return sorted(p for p in paths if os.path.exists(os.path.join(ROOT, p)))
+    return sorted(p for p in paths if os.path.exists(os.path.join(ROOT if root is None else root, p)))
 
 
-def lag_commits(artifact: str, canon: list[str]) -> int | None:
+def lag_commits(artifact: str, canon: list[str], root: str | Path | None = None) -> int | None:
     """Commits touching canon since the commit that last touched `artifact`.
 
     The freshness metric that matters for a derived projection is not its age
@@ -204,21 +206,22 @@ def lag_commits(artifact: str, canon: list[str]) -> int | None:
     """
     if not canon:
         return None
-    last = _git("log", "-1", "--format=%H", "--", artifact)
+    last = _git("log", "-1", "--format=%H", "--", artifact, root=root)
     if not last:
         return None
-    out = _git("rev-list", "--count", f"{last}..HEAD", "--", *canon)
+    out = _git("rev-list", "--count", f"{last}..HEAD", "--", *canon, root=root)
     if out is None or not out.isdigit():
         return None
     return int(out)
 
 
-def _scope(schema: dict) -> dict:
+def _scope(schema: dict, configuration=None) -> dict:
     """The scope facet. Declared in config; defaults keep a brand-new engagement
     valid — an instance that declares nothing is a project-scope root named for
     its slug, which is what a fresh engagement portal actually is."""
-    declared = settings.scope
-    slug = settings.get("client", "slug", default="") or ""
+    configuration = settings if configuration is None else configuration
+    declared = configuration.scope
+    slug = configuration.get("client", "slug", default="") or ""
     return {
         "level": declared.get("level", "project"),
         "id": declared.get("id", "") or slug,
@@ -227,7 +230,7 @@ def _scope(schema: dict) -> dict:
     }
 
 
-def _profile(schema: dict) -> dict:
+def _profile(schema: dict, configuration=None) -> dict:
     """Profile composition. The composed brain-schema.json records its own
     lineage (`composition`, written by compose-schema.py) and that wins; config
     is the fallback for an instance whose schema is still hand-maintained, and
@@ -236,7 +239,7 @@ def _profile(schema: dict) -> dict:
     instance, migrated or not, and the skew stays visible rather than absent."""
     declared = schema.get("profile")
     composition = schema.get("composition") or {}
-    cfg = settings.profile
+    cfg = (settings if configuration is None else configuration).profile
     base = composition.get("base") or cfg.get("base", "core")
     overlays = list(composition.get("overlays") or cfg.get("overlays", ()) or ())
     if not overlays and declared:
@@ -261,9 +264,7 @@ def _inventory(schema: dict, meta: dict) -> dict:
     declared = schema.get("kinds", [])
     populated: set[str] = set()
     for kind in declared:
-        node = kind.get("node")
-        nodes = node if isinstance(node, list) else [node]
-        if any(counts.get(n, 0) > 0 for n in nodes if n):
+        if any(counts.get(n, 0) > 0 for n in kind_map.declared_node_kinds(kind)):
             populated.add(kind["id"])
     return {
         "nodes": int(meta.get("counts", {}).get("nodes", 0)),
@@ -275,7 +276,7 @@ def _inventory(schema: dict, meta: dict) -> dict:
     }
 
 
-def _substrate(nodes: int) -> dict:
+def _substrate(nodes: int, configuration=None) -> dict:
     """Storage + deployment tier, and whether the instance has outgrown it.
 
     Graduation is ADVISORY. The threshold (brain.graduate_at_nodes) has been in
@@ -291,11 +292,12 @@ def _substrate(nodes: int) -> dict:
     `_adopted_authority_driver`) and the D1 projection (`d1`, keyed on nothing but
     the node count, since it graduates independently of authority — ADR #198).
     """
-    store = settings.brain.get("store", "json")
+    configuration = settings if configuration is None else configuration
+    store = configuration.brain.get("store", "json")
     tier = _TIER_BY_STORE.get(store, "files")
-    threshold = int(settings.brain.get("graduate_at_nodes", 20000))
+    threshold = int(configuration.brain.get("graduate_at_nodes", 20000))
     needed = bool(threshold) and nodes > threshold
-    driver = _adopted_authority_driver(settings)
+    driver = _adopted_authority_driver(configuration)
     next_driver = _AUTHORITY_NEXT.get(driver) if needed else None
     if next_driver == "sql":
         target = "postgres|mysql"
@@ -306,14 +308,14 @@ def _substrate(nodes: int) -> dict:
         action = _ADOPT_FIRST if driver == "files" else (
             f"python3 scripts/knowledge-store.py cutover --to <{target} brain.stores id>"
         )
-    deploy = settings.deploy
+    deploy = configuration.deploy
     return {
         "tier": tier,
         "store": store,
-        "blobs": settings.brain.get("blobs", "git"),
+        "blobs": configuration.brain.get("blobs", "git"),
         "vectors": (
-            "none" if not settings.features.get("semantic_search", False)
-            else settings.semantic.get("substrate", "local")
+            "none" if not configuration.features.get("semantic_search", False)
+            else configuration.semantic.get("substrate", "local")
         ),
         "graduation": {
             "needed": needed,
@@ -341,83 +343,100 @@ def _substrate(nodes: int) -> dict:
     }
 
 
-def _policy(schema: dict) -> dict:
+def _policy(schema: dict, configuration=None, root: str | Path | None = None) -> dict:
     """The publish-upward contract. Defaults are CLOSED: an instance that has
     declared nothing publishes nothing, because the failure mode here is a
     company brain quietly inhaling an engagement's confidential fragments, and
     that must require an explicit act."""
-    fed = settings.federation
+    fed = (settings if configuration is None else configuration).federation
     declared_kinds = {k["id"] for k in schema.get("kinds", [])}
     publishes = sorted(set(fed.get("publishes", ()) or ()) & declared_kinds)
     withholds = sorted(set(fed.get("withholds", ()) or ()) & declared_kinds)
     return {
-        "access_gate": os.path.exists(os.path.join(ROOT, "access.js")),
+        "access_gate": os.path.exists(os.path.join(ROOT if root is None else root, "access.js")),
         "publishes": publishes,
         "withholds": withholds or sorted(declared_kinds - set(publishes)),
     }
 
 
-def build() -> dict:
-    schema = _load(SCHEMA)
-    meta = _load(BRAIN_META)
-    gates = _load(GATES)
-    canon = canon_paths(schema)
+def _generated_date() -> str:
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if epoch is None:
+        return datetime.date.today().isoformat()
+    if not epoch.isascii() or not epoch.isdecimal():
+        raise ValueError("SOURCE_DATE_EPOCH must be a non-negative Unix timestamp")
+    return datetime.datetime.fromtimestamp(int(epoch), datetime.timezone.utc).date().isoformat()
+
+
+def build(root: Path | None = None) -> dict:
+    configuration = settings if root is None else load_for_root(root)
+    schema = _load(SCHEMA if root is None else root / "brain-schema.json")
+    meta = _load(BRAIN_META if root is None else root / "app/brain-meta.json")
+    gates = _load(GATES if root is None else root / "gates.json")
+    sync_stamp = SYNC_STAMP if root is None else root / "app/.template-sync.json"
+    canon = canon_paths(schema, root)
     inventory = _inventory(schema, meta)
 
     projections = []
     for resolution, artifact, enabled_for in PROJECTIONS:
-        present = os.path.exists(os.path.join(ROOT, artifact))
+        present = os.path.exists(os.path.join(ROOT if root is None else root, artifact))
         projections.append({
             "resolution": resolution,
             "artifact": artifact,
-            "enabled": bool(enabled_for(settings)),
+            "enabled": bool(enabled_for(configuration)),
             "present": present,
-            "lag_commits": lag_commits(artifact, canon) if present else None,
+            "lag_commits": lag_commits(artifact, canon, root) if present else None,
         })
     projections.sort(key=lambda p: p["resolution"])
 
     manifest = {
         "manifest": "brain-manifest/v1",
         "generator": "gen-manifest",
-        "generated": datetime.date.today().isoformat(),
+        "generated": _generated_date(),
         "identity": {
-            "id": settings.get("client", "slug", default="") or "",
-            "name": settings.get("brain", "name", default="") or "",
-            "engagement": settings.get("client", "engagement", default="") or "",
-            "domain": settings.get("client", "domain", default="") or "",
+            "id": configuration.get("client", "slug", default="") or "",
+            "name": configuration.get("brain", "name", default="") or "",
+            "engagement": configuration.get("client", "engagement", default="") or "",
+            "domain": configuration.get("client", "domain", default="") or "",
         },
-        "scope": _scope(schema),
-        "profile": _profile(schema),
+        "scope": _scope(schema, configuration),
+        "profile": _profile(schema, configuration),
         "engine": {
+            "runtime": configuration.engine.get("runtime", "python"),
             "brain_version": str(meta["version"]) if meta.get("version") is not None else None,
             "schema_present": bool(schema),
             "gates": len(gates.get("gates", [])),
-            "template_sync": template_sync(_load(SYNC_STAMP)),
+            "template_sync": template_sync(_load(sync_stamp)),
         },
         "inventory": inventory,
         "projections": projections,
-        "substrate": _substrate(inventory["nodes"]),
-        "policy": _policy(schema),
+        "substrate": _substrate(inventory["nodes"], configuration),
+        "policy": _policy(schema, configuration, root),
         "surfaces": {
-            "portal": settings.get("client", "domain", default=None) or None,
+            "portal": configuration.get("client", "domain", default=None) or None,
             "chat": "/api/chat",
-            "store": settings.brain.get("store", "json"),
-            "template": settings.portal.get("template", "engagement"),
+            "store": configuration.brain.get("store", "json"),
+            "template": configuration.portal.get("template", "engagement"),
             "features": sorted(
-                k for k, v in dict(settings.features.raw()).items()
+                k for k, v in dict(configuration.features.raw()).items()
                 if v is True and not k.startswith("$")
             ),
         },
-        "federation": {"children": sorted(settings.federation.get("children", ()) or ())},
+        "federation": {"children": sorted(configuration.federation.get("children", ()) or ())},
     }
     return manifest
 
 
-def main() -> int:
-    manifest = build()
-    with open(OUT, "w", encoding="utf-8") as f:
+def write_manifest(out: str | Path, root: Path | None = None) -> dict:
+    manifest = build(root)
+    with open(out, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1)
         f.write("\n")
+    return manifest
+
+
+def main() -> int:
+    manifest = write_manifest(OUT)
     scope = manifest["scope"]
     inv = manifest["inventory"]
     print(

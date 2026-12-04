@@ -3,7 +3,7 @@
     "name": "Mimwell",
     "shortName": "MIMWELL",
     "slug": "mimwell",
-    "engagement": "Knowledge brain",
+    "engagement": "Knowledge well",
     "domain": "localhost"
   },
   "branding": {
@@ -26,10 +26,10 @@
       "mono": "'JetBrains Mono', monospace"
     },
     "headerLabel": "MIMWELL",
-    "headerSub": "knowledge brain",
+    "headerSub": "knowledge well",
     "portalTitle": "Mimwell",
     "kgViewerTitle": "Mimwell Graph",
-    "greeting": "Ask Mimwell about the knowledge in this brain.",
+    "greeting": "Ask Mimwell about the knowledge in this well.",
     "inputPlaceholder": "Ask Mimwell\u2026",
     "owner": {
       "name": "ACME",
@@ -45,7 +45,7 @@
     "maxAgentTurns": 8,
     "maxDocChars": 300000,
     "identity": "Answer questions using the current portal knowledge and cite the available sources.",
-    "audience": "The people authorized to use this brain."
+    "audience": "The people authorized to use this knowledge well."
   },
   "pages": [
     {
@@ -176,9 +176,9 @@
     },
     {
       "url": "/app/brain.html",
-      "label": "Brain",
+      "label": "Knowledge well",
       "group": "Knowledge",
-      "description": "compiled brain viewer \u2014 search, filter by kind, and follow edges (app/brain.json)"
+      "description": "compiled knowledge well viewer \u2014 search, filter by kind, and follow edges (app/brain.json)"
     },
     {
       "url": "/app/",
@@ -208,7 +208,7 @@
       "url": "/search/",
       "label": "Search",
       "group": "Knowledge",
-      "description": "resolution-aware search across the brain and the knowledge pack \u2014 every hit says which resolution answered"
+      "description": "resolution-aware search across the knowledge well and the knowledge pack \u2014 every hit says which resolution answered"
     },
     {
       "url": "/catalog/",
@@ -226,7 +226,7 @@
       "url": "/federation/",
       "label": "Federation",
       "group": "Reference",
-      "description": "this brain's manifest and its children's: scope, profile, engine generation, inventory, projection lag, substrate, publish policy"
+      "description": "this knowledge well's manifest and its children's: scope, profile, engine generation, inventory, projection lag, substrate, publish policy"
     },
     {
       "url": "/sensemaking/",

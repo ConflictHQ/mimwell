@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mimwell:schema/knowledge-operation-request/v17",
+  "title": "Object-set query request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "authority", "operation", "arguments"],
+  "properties": {
+    "format": { "const": "knowledge-operation-request/v17" },
+    "authority": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "operation": { "const": "object.query" },
+    "arguments": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "object", "description": "An object-set query (object-set-query.schema.json). The host validates it with the engine before running it." }
+      }
+    }
+  }
+}

@@ -54,6 +54,11 @@ Backends (pluggable, selected from settings.brain.store):
               `search_text` column) that returns byte-identical results to the
               JSON backend; neighbors/path run as RECURSIVE-CTE traversals so a
               large brain is never fully loaded into memory.
+  - "postgres": a Postgres projection of app/brain.json (brain_store_postgres.py),
+              same results as json. Fill it with `make brain-pg-sync`; the DSN comes
+              from the brain.stores entry with id "read" via
+              knowledge_store.resolve_store_dsn. stats() is served from the
+              meta stored at sync.
   - "d1"    : the EDGE store (#37, feature-gated by features.brain_d1). Same
               interface, run AT THE EDGE inside worker.js against the env.DB D1
               binding; the SQL is defined once here (_D1_SQL) and the worker
@@ -82,6 +87,7 @@ import sqlite3
 from collections import deque
 from typing import Any
 
+from brain_projection_values import edge_sort_key, search_haystack
 from config import settings
 from sql_dialect import D1Dialect, SQLiteDialect
 
@@ -91,33 +97,6 @@ BRAIN_META = os.path.join(ROOT, "app", "brain-meta.json")
 BRAIN_DB = os.path.join(ROOT, "app", "brain.db")
 
 _DIRS = ("in", "out", "both")
-
-# The fields search() matches over, in order. This is the SINGLE definition of
-# the search haystack: both backends (and the SQLite `search_text` column that
-# brain-sqlite.py precomputes) build from this exact list so search() returns
-# byte-identical results regardless of backend. search() semantics are a hard
-# parity contract (#4 audit / #22 parity test): a case-insensitive SUBSTRING
-# match across these fields, results stably sorted by id.
-_SEARCH_FIELDS = ("id", "title", "text", "kind")
-
-
-def edge_sort_key(edge: dict) -> tuple:
-    """Order complete relationship rows without collapsing distinct evidence.
-
-    Endpoint/relation triples are traversal coordinates, not record identities.
-    The full payload breaks ties deterministically; exact repeated rows survive.
-    """
-    return (edge["source"], edge["target"], edge.get("rel") or "",
-            json.dumps(edge, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False))
-
-
-def search_haystack(node: dict) -> str:
-    """The lowercased text search() matches a query substring against. Joining
-    `_SEARCH_FIELDS` with a space and lowercasing is the WHOLE contract — keep
-    this the only place it is built so the JSON backend, the SQLite backend, and
-    the precomputed `search_text` column can never drift apart."""
-    return " ".join(str(node.get(k, "")) for k in _SEARCH_FIELDS).lower()
-
 
 def search_fingerprint(node: dict) -> str:
     """Bind a vector to the exact normalized text used by both retrieval paths."""
@@ -148,6 +127,51 @@ class _Backend:
     def subgraph(self, ids: list[str]) -> dict:
         raise NotImplementedError
 
+    # Bulk reads for object-set queries. These defaults are the verbs above, so every
+    # backend answers them; a SQL backend overrides them with one indexed query instead
+    # of a substring scan or one round trip per node.
+    def nodes_of_kind(self, kind: str) -> list[dict]:
+        """Every node whose `kind` is exactly `kind`, ordered by id (as `search` orders them)."""
+        return [n for n in self.search(kind) if n.get("kind") == kind]
+
+    def neighbors_many(self, ids: list[str], direction: str = "both",
+                       type: str | None = None) -> dict[str, list[dict]]:
+        """`neighbors` of each id, as {id: nodes}; the same answer as one call per id."""
+        return {nid: self.neighbors(nid, direction, type) for nid in dict.fromkeys(ids)}
+
+
+# Ids per IN (...) list: under SQLite's and D1's bound-parameter limits.
+_CHUNK = 500
+
+
+def _chunks(items: list[str]):
+    for start in range(0, len(items), _CHUNK):
+        yield items[start:start + _CHUNK]
+
+
+def _many(rows, ids: list[str], direction: str, type: str | None, nodes) -> dict[str, list[dict]]:
+    """neighbors_many over a SQL store: `rows(sql, params)` yields the (k, nb) columns as pairs and
+    `nodes(ids)` the stored nodes by id. Neighbors are ordered by id, as `neighbors` returns them."""
+    if direction not in _DIRS:
+        raise ValueError(f"dir must be one of {_DIRS}, got {direction!r}")
+    ids = list(dict.fromkeys(ids))
+    adjacent: dict[str, set[str]] = {nid: set() for nid in ids}
+    type_clause = " AND type = ?" if type is not None else ""
+    extra = (type,) if type is not None else ()
+    for chunk in _chunks(ids):
+        ph = ",".join("?" for _ in chunk)
+        if direction in ("out", "both"):
+            for key, nb in rows(f"SELECT src AS k, dst AS nb FROM edge WHERE src IN ({ph}){type_clause}", (*chunk, *extra)):
+                adjacent[key].add(nb)
+        if direction in ("in", "both"):
+            for key, nb in rows(f"SELECT dst AS k, src AS nb FROM edge WHERE dst IN ({ph}){type_clause}", (*chunk, *extra)):
+                adjacent[key].add(nb)
+    wanted = sorted(set().union(*adjacent.values())) if adjacent else []
+    found = {}
+    for chunk in _chunks(wanted):
+        found.update(nodes(chunk))
+    return {nid: [found[n] for n in sorted(adjacent[nid]) if n in found] for nid in ids}
+
 
 # ----------------------------------------------------------------------------
 # JSON backend — load once, in-memory adjacency maps
@@ -157,6 +181,7 @@ class _Backend:
 class _JsonBackend(_Backend):
     def __init__(self, path: str = BRAIN_JSON, *, data=None):
         self._nodes: dict[str, dict] = {}
+        self._kinds: dict[str, list[dict]] | None = None
         self._out: dict[str, list[dict]] = {}
         self._in: dict[str, list[dict]] = {}
         if data is None:
@@ -186,6 +211,16 @@ class _JsonBackend(_Backend):
             return []
         hits = [n for n in self._nodes.values() if q in search_haystack(n)]
         return sorted(hits, key=lambda n: n["id"])
+
+    def nodes_of_kind(self, kind: str) -> list[dict]:
+        # Grouped once: the inherited form builds every node's search text on each call.
+        if self._kinds is None:
+            grouped: dict[str, list[dict]] = {}
+            for node in sorted(self._nodes.values(), key=lambda n: n["id"]):
+                if isinstance(node.get("kind"), str):
+                    grouped.setdefault(node["kind"], []).append(node)
+            self._kinds = grouped
+        return list(self._kinds.get(kind, ())) if isinstance(kind, str) else []
 
     def neighbors(self, nid: str, direction: str = "both",
                   type: str | None = None) -> list[dict]:
@@ -318,6 +353,21 @@ class _SqliteBackend(_Backend):
             f"SELECT json FROM node WHERE id IN ({placeholders}) ORDER BY id",
             tuple(ids))
         return [json.loads(r["json"]) for r in cur.fetchall()]
+
+    def nodes_of_kind(self, kind: str) -> list[dict]:
+        cur = self._dialect.execute("SELECT json FROM node WHERE kind = ? ORDER BY id", (kind,))
+        return [json.loads(r["json"]) for r in cur.fetchall()]
+
+    def neighbors_many(self, ids: list[str], direction: str = "both",
+                       type: str | None = None) -> dict[str, list[dict]]:
+        def rows(sql, params):
+            return [(r["k"], r["nb"]) for r in self._dialect.execute(sql, params).fetchall()]
+
+        def nodes(chunk):
+            ph = ",".join("?" for _ in chunk)
+            cur = self._dialect.execute(f"SELECT id, json FROM node WHERE id IN ({ph})", tuple(chunk))
+            return {r["id"]: json.loads(r["json"]) for r in cur.fetchall()}
+        return _many(rows, ids, direction, type, nodes)
 
     def path(self, a: str, b: str) -> list[str] | None:
         if self.get_node(a) is None or self.get_node(b) is None:
@@ -477,6 +527,22 @@ class _D1Backend(_Backend):
         sql = _D1_SQL["nodes_in"].format(ph=ph)
         return [json.loads(r["json"]) for r in self._rows(sql, tuple(ids))]
 
+    def nodes_of_kind(self, kind: str) -> list[dict]:
+        return [json.loads(r["json"]) for r in self._rows("SELECT json FROM node WHERE kind = ? ORDER BY id", (kind,))]
+
+    def neighbors_many(self, ids: list[str], direction: str = "both",
+                       type: str | None = None) -> dict[str, list[dict]]:
+        self._require()
+
+        def rows(sql, params):
+            return [(r["k"], r["nb"]) for r in self._rows(sql, params)]
+
+        def nodes(chunk):
+            ph = D1Dialect.placeholders(len(chunk))
+            return {r["id"]: json.loads(r["json"])
+                    for r in self._rows(f"SELECT id, json FROM node WHERE id IN ({ph})", tuple(chunk))}
+        return _many(rows, ids, direction, type, nodes)
+
     def path(self, a: str, b: str) -> list[str] | None:
         if self.get_node(a) is None or self.get_node(b) is None:
             return None
@@ -543,6 +609,17 @@ def _store() -> str:
     return store
 
 
+def _postgres_backend() -> _Backend:
+    import brain_store_postgres as pg
+    try:
+        return pg.PostgresBackend(pg.resolve_dsn())
+    except Exception as exc:  # unresolved DSN, missing driver or unreachable server
+        raise StoreUnavailable(
+            "brain.store is \"postgres\" but the read store cannot be opened: %s. "
+            "Declare a brain.stores entry with id \"%s\" and run `make brain-pg-sync`, "
+            "or set brain.store to \"json\"." % (exc, pg.READ_STORE_ID)) from exc
+
+
 def backend() -> _Backend:
     """The selected backend singleton (built lazily on first access)."""
     global _backend
@@ -553,6 +630,9 @@ def backend() -> _Backend:
                 "brain.store is \"sqlite\" but app/brain.db does not exist. "
                 "Build it with `make brain-db` (python3 scripts/brain-sqlite.py build), "
                 "or set brain.store to \"json\".")
+        if store == "postgres":
+            _backend = _postgres_backend()
+            return _backend
         cls = _BACKENDS.get(store, _JsonBackend)
         _backend = cls()
     return _backend
@@ -602,8 +682,16 @@ def stats(meta_path: str = BRAIN_META, brain_path: str = BRAIN_JSON) -> dict:
     not the served artifact. Falls back to brain.json's own meta block when the
     sidecar is absent (an older compile); {} when neither is readable
     (empty-state safe, matching the rest of the accessor). The path parameters
-    exist for tests only — production callers use the defaults.
+    exist for tests only — production callers use the defaults. With
+    brain.store "postgres" the default call is answered from the meta stored in
+    the Postgres read store at sync.
     """
+    if _store() == "postgres" and meta_path == BRAIN_META and brain_path == BRAIN_JSON:
+        return backend().stats()
+    return _read_stats(meta_path, brain_path)
+
+
+def _read_stats(meta_path: str, brain_path: str) -> dict:
     for path in (meta_path, brain_path):
         try:
             with open(path, encoding="utf-8") as f:

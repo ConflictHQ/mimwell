@@ -8,7 +8,7 @@
   "required": ["format", "nodes", "edges"],
   "additionalProperties": false,
   "properties": {
-    "format": { "enum": ["mimwell-kg/v1", "conflict-kg/v1", "calliope-kg/v1"] },
+    "format": { "enum": ["mimwell-kg/v1", "calliope-kg/v1"] },
     "nodes": { "type": "array", "items": { "$ref": "kg-node.schema.json" } },
     "edges": { "type": "array", "items": { "$ref": "kg-edge.schema.json" } }
   }

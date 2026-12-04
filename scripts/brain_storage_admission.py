@@ -47,6 +47,7 @@ MAX_LEDGER_META_ROWS = 64
 MAX_LEDGER_ROWS = 100_000
 MAX_LEDGER_OUTPUT_BYTES = 16 * 1024
 UNBUDGETED_TREE_WATCHDOG_SECONDS = 30.0
+UNBUDGETED_GIT_WATCHDOG_SECONDS = 30.0
 MAX_PROCESS_GROUP_SCAN_BYTES = 2 * 1024 * 1024
 PROCESS_GROUP_SCAN_SECONDS = 1.0
 _LEDGER_STATES = frozenset(("reserved", "outcome-unknown", "settled"))
@@ -408,8 +409,8 @@ def _selected_authority_path(root, store, selection):
         forbidden_identities=(getattr(store, "authority_file_identity", None),))
     unsafe_write = stat.S_IWGRP | stat.S_IWOTH | stat.S_ISUID | stat.S_ISGID
     try:
-        from knowledge_store import SQLiteAuthority, adopted_authority, authority_class, resolve_store_dsn
-        selected = adopted_authority(settings)
+        from knowledge_store import SQLiteAuthority, selected_record_authority, authority_class, resolve_store_dsn
+        selected = selected_record_authority(settings, store.contract)
         if (not isinstance(selected, dict) or selected.get("store") != selection["authority"]["store"]
                 or selected.get("binding") != selection["authority"]["binding"]):
             raise StoreError("Selected authority differs from the storage admission preview")
@@ -424,6 +425,16 @@ def _selected_authority_path(root, store, selection):
                 or store.contract.binding != selected["binding"]):
             raise StoreError("Storage admission selected authority changed")
         relative = selected_relative
+        scoped = "collectionAuthority" in (settings.get("brain") or {})
+        if scoped and (not relative.parts or relative.parts[0] != "_internal"):
+            raise StoreError("Studio collection authority must stay under private _internal storage")
+        if scoped and store.contract.cell["blobs"] == "fs":
+            blob_dsn = resolve_store_dsn(settings, store.contract.blob_store)
+            if "://" in blob_dsn:
+                raise StoreError("Scoped Studio blobs require a private local filesystem route")
+            blob_relative = _relative_authority_route(Path(blob_dsn), selected_root, root, root_info)
+            if not blob_relative.parts or blob_relative.parts[0] != "_internal":
+                raise StoreError("Scoped Studio blobs must stay under private _internal storage")
         selected_path = root / relative
         parent_fd = _open_directory_chain(root)
         try:
@@ -462,6 +473,10 @@ def _selected_authority_path(root, store, selection):
                 raise StoreError("Selected SQLite authority connection identity changed")
         finally:
             os.close(parent_fd)
+        if scoped:
+            from knowledge_store import _collection_current_records, _collection_namespace
+            _collection_current_records(store, selected)
+            _collection_namespace(root)
         return selected_path, settings
     except StoreError:
         raise
@@ -713,7 +728,7 @@ def _refuse_orphan_adoption_ledger(internal_fd):
 
 
 class InventoryBudget:
-    """Optional aggregate limits for protected host inspection; default CLI stays unbounded as before."""
+    """Optional shared inspection bounds; default tree/Git phases have local watchdogs."""
     def __init__(self, *, deadline_seconds=10.0, files=50_000, path_bytes=16 * 1024 * 1024,
                  content_bytes=2 * 1024 * 1024 * 1024, rows=250_000, cells=2_000_000,
                  git_output=32 * 1024 * 1024, git_objects=250_000):
@@ -1313,11 +1328,14 @@ def _terminate_owned_inventory_group(child):
 
 
 def _stable_tree_worker(path, *, max_files, max_total, budget=None, _worker_path=None, only_files=None,
-                        header_only=False, private_exclusions=None):
+                        header_only=False, private_exclusions=None, collection_namespace=False):
     """Run the descriptor-relative tree walk outside every live SQLite PID."""
     if (type(max_files) is not int or max_files < 1 or type(max_total) is not int or max_total < 0
             or (budget is not None and not isinstance(budget, InventoryBudget))
             or type(header_only) is not bool
+            or type(collection_namespace) is not bool
+            or collection_namespace and (only_files != ["brain.json"] or header_only
+                or private_exclusions is not None or max_files != 1 or max_total > 16 * 1024 * 1024)
             or header_only and only_files is None
             or only_files is not None and (not isinstance(only_files, list) or not 1 <= len(only_files) <= 64
                 or any(not isinstance(name, str) or not name or name in (".", "..")
@@ -1359,6 +1377,8 @@ def _stable_tree_worker(path, *, max_files, max_total, budget=None, _worker_path
                          "limits": request_budget, "deadline": deadline}
         if only_files is not None:
             request_value["onlyFiles"] = only_files
+        if collection_namespace:
+            request_value["collectionNamespace"] = True
         if header_only:
             request_value["headerOnly"] = True
         if private_exclusions is not None:
@@ -1499,6 +1519,7 @@ def _stable_tree_worker(path, *, max_files, max_total, budget=None, _worker_path
                 "Native sidecar contains standalone authority content",
                 "Unregistered private retained content requires an explicit retained root",
                 "Studio App host registration is invalid",
+                "Legacy graph conflicts with the selected Studio collection namespace",
                 "Safe registered storage inventory is unavailable on this platform",
                 "Storage inspection exceeded its time budget",
                 "Storage inspection exceeded its bounded inventory",
@@ -1534,28 +1555,11 @@ def _stable_tree_worker(path, *, max_files, max_total, budget=None, _worker_path
 def _git_app_history(root, *, budget=None):
     root = Path(root)
     if budget is None:
-        try:
-            commits = subprocess.run(["git", "-C", str(root), "rev-list", "--all"],
-                                     check=True, capture_output=True, timeout=30).stdout.splitlines()
-            objects = set()
-            for commit in commits:
-                listing = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "-z", commit.decode(), "--", "apps"],
-                                         check=True, capture_output=True, timeout=30).stdout
-                for item in listing.split(b"\0"):
-                    if not item:
-                        continue
-                    metadata, _path = item.split(b"\t", 1)
-                    mode, kind, object_id = metadata.split(b" ", 2)
-                    if kind == b"blob" and mode != b"120000":
-                        objects.add(object_id.decode("ascii"))
-            sizes = []
-            for object_id in sorted(objects):
-                size = subprocess.run(["git", "-C", str(root), "cat-file", "-s", object_id],
-                                      check=True, capture_output=True, timeout=30).stdout.strip()
-                sizes.append((object_id, int(size)))
-        except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            raise StoreError("Managed App bundle history cannot be inventoried") from exc
-        return sum(size for _, size in sizes), fingerprint(sizes), len(sizes)
+        # Budget selection must never select a different accounting unit.
+        # Writers and previews use the same complete primary-ODB basis as
+        # protected inspection, including unreachable and non-App blobs.
+        # Keep a finite owned-process bound when no shared budget is supplied.
+        budget = InventoryBudget(deadline_seconds=UNBUDGETED_GIT_WATCHDOG_SECONDS)
     try:
         object_format, objects_path = _git_primary_object_store(root, budget)
         command = ["git", "-C", str(root), "cat-file", "--batch-all-objects",
@@ -1614,18 +1618,25 @@ def _git_app_history(root, *, budget=None):
 
 def _git_primary_object_store(root, budget):
     """Reject Git stores whose object inventory could be incomplete or external."""
-    prefix = ["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-path"]
     try:
-        objects_path = Path(_bounded_git_output([*prefix, "objects"], budget).decode("utf-8").strip())
-        common_dir = Path(_bounded_git_output(["git", "-C", str(root), "rev-parse",
-                                              "--path-format=absolute", "--git-common-dir"], budget)
-                         .decode("utf-8").strip())
-        object_format = _bounded_git_output(["git", "-C", str(root), "rev-parse",
-                                             "--show-object-format=storage"], budget).decode("ascii").strip()
+        # Query one current Git selection, without caching it across inventories
+        # or removing the independent post-enumeration validation below.
+        selected = _bounded_git_output([
+            "git", "-C", str(root), "rev-parse", "--path-format=absolute",
+            "--git-path", "objects", "--git-common-dir",
+            "--show-object-format=storage", "--is-shallow-repository"], budget)
+        fields = selected.split(b"\n")
+        if (len(fields) != 5 or fields[-1] != b""
+                or any(not value or b"\r" in value or b"\x00" in value for value in fields[:4])):
+            raise StoreError("Primary Git object store selection is ambiguous")
+        objects_path = Path(fields[0].decode("utf-8"))
+        common_dir = Path(fields[1].decode("utf-8"))
+        object_format = fields[2].decode("ascii")
+        shallow = fields[3]
     except (UnicodeDecodeError, OSError, subprocess.SubprocessError) as exc:
         raise StoreError("Primary Git object store cannot be identified") from exc
     if (not objects_path.is_absolute() or not common_dir.is_absolute()
-            or object_format not in ("sha1", "sha256")):
+            or object_format not in ("sha1", "sha256") or shallow not in (b"true", b"false")):
         raise StoreError("Primary Git object store identity is invalid")
     # Git worktrees can have a separate git-dir and a shared common-dir. The
     # object path is still accepted only when it resolves beneath that common
@@ -1704,8 +1715,6 @@ def _git_primary_object_store(root, budget):
         if (normalized.startswith(b"remote.") and normalized.endswith(b".promisor")
                 and value.strip().lower() in (b"true", b"yes", b"on", b"1")):
             raise StoreError("Promisor Git object stores are unavailable for storage inspection")
-    shallow = _bounded_git_output(["git", "-C", str(root), "rev-parse",
-                                   "--is-shallow-repository"], budget).strip()
     if shallow != b"false":
         raise StoreError("Shallow Git object stores are unavailable for storage inspection")
     return object_format, object_store_identity
@@ -3037,8 +3046,12 @@ def apply_adoption(root, store, selection, *, expected_preview_sha256,
                 primary.add_note("Native adoption fence rollback failed; transaction custody is unresolved.")
 
 
-def configured_admission(root, store):
-    """Return the adopted ledger and a fresh full inventory callback, or None."""
+def configured_admission(root, store, *, measure=True):
+    """Return the adopted ledger and a fresh full inventory callback, or None.
+
+    The inventory is taken once here unless `measure` is false. A caller that makes
+    no admission decision (it reserves, settles and publishes nothing) may skip that
+    measurement; every decision still calls the returned callback (#939)."""
     registration = load_registration(root)
     if registration is None:
         return None
@@ -3058,7 +3071,8 @@ def configured_admission(root, store):
         if before_path != after_path or fingerprint(config) != fingerprint(after_config):
             raise StoreError("Storage admission selected authority configuration changed during inventory")
         return current
-    inventory_now()
+    if measure:
+        inventory_now()
     return ledger, inventory_now
 
 

@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "status-relationships-v1.schema.json",
+  "title": "Status document relationships block",
+  "description": "The `relationships` member of /.well-known/mimwell.json (status contract 1). Per-well public facts about scope and federation. It never carries endpoints, credentials, audiences, signatures, rule labels or record content.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "scope", "publishes", "children", "enrollments"],
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
+    "authority": {"type": "string", "pattern": "^(authority:)?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
+    "address": {"type": "string", "pattern": "^(federation|company|domain|project|workspace|person|agent):[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}
+  },
+  "properties": {
+    "format": {"const": "mimwell-status-relationships/v1"},
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["level", "id", "parent", "peers"],
+      "properties": {
+        "level": {"enum": ["federation", "company", "domain", "project", "workspace", "person", "agent"]},
+        "id": {"anyOf": [{"$ref": "#/$defs/name"}, {"type": "null"}]},
+        "parent": {"anyOf": [{"$ref": "#/$defs/address"}, {"type": "null"}]},
+        "peers": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/address"}}
+      }
+    },
+    "publishes": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/name"}, "description": "Kind IDs this well offers its parent."},
+    "children": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/name"}, "description": "Child well names; paths are never exposed."},
+    "readSources": {
+      "type": "array",
+      "maxItems": 64,
+      "description": "Registered read sources: participant and authority only, never endpoints, credentials or record content.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["participant", "authority"],
+        "properties": {
+          "participant": {"$ref": "#/$defs/name"},
+          "authority": {"$ref": "#/$defs/authority"}
+        }
+      }
+    },
+    "enrollments": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["parent", "expires", "withdrawn"],
+        "properties": {
+          "parent": {"$ref": "#/$defs/address"},
+          "expires": {"type": ["string", "null"]},
+          "withdrawn": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}
