@@ -1,7 +1,7 @@
 {
  "manifest": "brain-manifest/v1",
  "generator": "gen-manifest",
- "generated": "2026-12-04",
+ "generated": "2026-12-07",
  "identity": {
   "id": "mimwell",
   "name": "Mimwell",
@@ -87,7 +87,7 @@
    "artifact": "app/knowledge-pack.json",
    "enabled": true,
    "present": true,
-   "lag_commits": 0
+   "lag_commits": 2
   },
   {
    "resolution": "relational",
@@ -108,7 +108,7 @@
    "artifact": "activity.json",
    "enabled": true,
    "present": true,
-   "lag_commits": 0
+   "lag_commits": 3
   }
  ],
  "substrate": {
